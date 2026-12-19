@@ -22,7 +22,9 @@ export async function GET(): Promise<NextResponse> {
     );
   }
 
-  const ai = new GoogleGenAI({ apiKey });
+  // Ephemeral auth tokens exist ONLY under v1alpha — the SDK's default v1beta
+  // path returns a bare 404 {"message":""} (the exact failure this guards).
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1alpha" } });
   const now = Date.now();
   const newSessionExpireTime = new Date(now + 10 * 60_000).toISOString(); // 10 min to start a session
   const expireTime = new Date(now + 45 * 60_000).toISOString(); // sessions last up to 45 min
@@ -53,6 +55,9 @@ export async function GET(): Promise<NextResponse> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     addEvent(getStore(), "api", "session_error", `Token mint failed: ${message}`, "warning");
-    return NextResponse.json({ error: `Token mint failed: ${message}` }, { status: 502 });
+    const hint = message.includes("404")
+      ? " (404 on mint: ephemeral tokens require apiVersion v1alpha and a Gemini Developer API key — not a Vertex AI / service-account key)"
+      : "";
+    return NextResponse.json({ error: `Token mint failed: ${message}${hint}` }, { status: 502 });
   }
 }

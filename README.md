@@ -181,6 +181,12 @@ The Live API enforces per-session limits (~15 min audio-only, ~2 min with video 
 - **Latency & 10-minute soak** were not measurable in the build sandbox (no Gemini key); the instruments are built and the paths are unit/smoke tested.
 - `gemini-live-1` model id is current per docs (Dec 2026); override with `GEMINI_LIVE_MODEL` if it moves.
 
+## Troubleshooting
+
+- **`Token mint failed: {"error":{"message":"","code":404,"status":"Not Found"}}`** — the mint client was hitting the wrong API version. Ephemeral tokens exist **only** under `v1alpha`; the SDK default path returns a bare 404. Fixed in `/api/session` (`httpOptions: { apiVersion: "v1alpha" }`). `scripts/verify-token-path.ts` proves the request paths: SDK default → `/v1/auth_tokens` (Google 404s with the empty message), fixed → `/v1alpha/auth_tokens`. If a 404 persists after pulling, confirm the key is a **Gemini Developer API key** (aistudio.google.com/apikey) — Vertex AI / service-account keys have no ephemeral-token endpoint.
+- **Connects, then closes immediately** — check the model id your key can serve: default `gemini-live-1`; set `GEMINI_LIVE_MODEL` (e.g. `gemini-2.5-flash-native-audio-preview-09-2025`) as a fallback.
+- **No audio out** — click **Connect session** (a user gesture must start the AudioContext) and let the mic permission land.
+
 ## Security
 
 - `GEMINI_API_KEY` is server-only (`.env.local` / Vercel env). The client authenticates with single-use ephemeral tokens whose model/persona/tools are locked server-side.
