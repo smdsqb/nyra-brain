@@ -11,7 +11,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NyraLive, type ConnState } from "@/lib/live-client";
 import { createSource, type MediaSource } from "@/lib/sources";
+import { getSpeechRecognition, type SpeechRecognitionLike } from "@/lib/web-speech";
 import { createSosDriver, createToolExecutor, createVerificationDriver, detectLanguage, type SosDriver, type ToolLog, type VerificationDriver } from "@/lib/nyra-tools";
+
+type LaneInfo = { lane: string; model: string; toolsUsed?: string[] };
 
 type Alert = {
   id: string;
@@ -70,6 +73,16 @@ export default function HarnessPage() {
   const [textInput, setTextInput] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // ---- mega-mind free lanes: talk mode, voice tests, proactive ----
+  const [talkOn, setTalkOn] = useState(false);
+  const [laneInfo, setLaneInfo] = useState<LaneInfo | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [proactiveOn, setProactiveOn] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [sttResult, setSttResult] = useState<string>("");
+  const [ttsInput, setTtsInput] = useState<string>("Good morning! It is a lovely day to take your tea on the balcony.");
+  const [voiceEngine, setVoiceEngine] = useState<string>("—");
+
   // ---- refs ----
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const sourceRef = useRef<MediaSource | null>(null);
@@ -78,6 +91,10 @@ export default function HarnessPage() {
   const sosTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const recorderRef = useRef<{ recorder: MediaRecorder; chunks: Blob[] } | null>(null);
+  const agentBusyRef = useRef(false);
+  const talkOnRef = useRef(false);
 
   // ---- logging (client log + persisted server event) ----
   const logRow = useCallback((source: string, type: string, message: string, data?: Record<string, unknown>) => {
@@ -161,6 +178,202 @@ export default function HarnessPage() {
     setPartialUser("");
     setPartialNyra("");
   }, [logRow]);
+
+  // ---------------------------------------------------------------------------
+  // MEGA-MIND free lanes: voice pipeline (STT -> /api/agent -> TTS) that works
+  // WITHOUT a Live session, plus proactive ticks. Nyra as a person on a call:
+  // speak, she listens, she answers in her own voice and speaks first when
+  // there is something worth saying.
+  // ---------------------------------------------------------------------------
+
+  const addTranscript = useCallback((role: "user" | "nyra", text: string) => {
+    setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role, text }]);
+  }, []);
+
+  /** Speak a reply: server TTS first (Nyra's "Kore" voice), browser voice as fallback. */
+  const speakReply = useCallback(async (text: string): Promise<string> => {
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const body = (await res.json()) as { audio?: string; fallback?: string; error?: string };
+      if (res.ok && body.audio) {
+        setVoiceEngine("gemini-tts (Kore)");
+        await new Audio(`data:audio/wav;base64,${body.audio}`).play().catch(() => undefined);
+        return "gemini-tts";
+      }
+      throw new Error(body.error ?? "no audio");
+    } catch {
+      setVoiceEngine("browser speechSynthesis");
+      const synth = window.speechSynthesis;
+      if (synth) {
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = /\b(kya|hai|hain|nahi|aap|tum|mujhe|theek)\b/i.test(text) ? "hi-IN" : navigator.language || "en-IN";
+        synth.speak(utter);
+      }
+      return "speechSynthesis";
+    }
+  }, []);
+
+  /** One full free-lane turn: text -> /api/agent (router -> agent/fast lane) -> optional voice out. */
+  const askNyra = useCallback(async (text: string, opts: { speak?: boolean; source?: "voice" | "typed" } = {}) => {
+    if (agentBusyRef.current) {
+      logRow("system", "agent_busy", "previous turn still in flight — dropped");
+      return;
+    }
+    agentBusyRef.current = true;
+    setAgentBusy(true);
+    addTranscript("user", opts.source === "typed" ? `${text} (typed)` : `${text} (voice→STT)`);
+    try {
+      const res = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const body = (await res.json()) as { reply?: string; lane?: string; model?: string; toolsUsed?: string[]; error?: string; livePreferred?: boolean };
+      if (!res.ok || !body.reply) {
+        logRow("system", "agent_error", body.error ?? `HTTP ${res.status}`);
+        addTranscript("nyra", "(technical trouble — check the tool log)");
+        return;
+      }
+      setLaneInfo({ lane: body.lane ?? "?", model: body.model ?? "?", toolsUsed: body.toolsUsed });
+      logRow("megamind", "lane_answer", `${body.lane} lane (${body.model})${body.toolsUsed?.length ? ` tools: ${body.toolsUsed.join(", ")}` : ""}${body.livePreferred ? " — LIVE lane preferred for this kind of turn" : ""}`);
+      addTranscript("nyra", body.reply);
+      if (opts.speak) await speakReply(body.reply);
+    } catch (err) {
+      logRow("system", "agent_error", err instanceof Error ? err.message : String(err));
+    } finally {
+      agentBusyRef.current = false;
+      setAgentBusy(false);
+    }
+  }, [addTranscript, logRow, speakReply]);
+
+  // ---- talk mode: continuous browser STT -> mega-mind -> TTS ----
+  const stopTalkMode = useCallback(() => {
+    talkOnRef.current = false;
+    setTalkOn(false);
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    logRow("system", "talk_mode", "talk mode OFF");
+  }, [logRow]);
+
+  const startTalkMode = useCallback(() => {
+    const SR = getSpeechRecognition();
+    if (!SR) {
+      logRow("system", "talk_mode", "this browser has no Web Speech API — use the record→STT test below to try voice");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = navigator.language || "en-IN";
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.onresult = (e) => {
+      for (let i = e.resultIndex; i < e.results.length; i += 1) {
+        const r = e.results[i];
+        if (!r || !r.isFinal) continue;
+        const text = r[0]?.transcript?.trim();
+        if (!text) continue;
+        void askNyra(text, { speak: true });
+      }
+    };
+    rec.onerror = (e) => logRow("system", "talk_mode_error", e.error ?? "unknown", { hint: "mic permission or network required" });
+    rec.onend = () => {
+      if (talkOnRef.current) {
+        try { rec.start(); } catch { /* restart loop; browser will error if mic lost */ }
+      }
+    };
+    recognitionRef.current = rec;
+    talkOnRef.current = true;
+    setTalkOn(true);
+    rec.start();
+    logRow("system", "talk_mode", "talk mode ON: browser STT → mega-mind → TTS (no Live session used)");
+  }, [askNyra, logRow]);
+
+  // ---- STT test: record a clip with MediaRecorder -> /api/stt ----
+  const recordClip = useCallback(async () => {
+    if (recorderRef.current) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        stream.getTracks().forEach((t) => t.stop());
+        setRecording(false);
+        recorderRef.current = null;
+        void (async () => {
+          const buf = await blob.arrayBuffer();
+          let binary = "";
+          const bytes = new Uint8Array(buf);
+          for (const b of bytes) binary += String.fromCharCode(b);
+          const audio = btoa(binary);
+          logRow("api", "stt_send", `${(buf.byteLength / 1024).toFixed(0)} KB ${blob.type} -> /api/stt`);
+          const res = await fetch("/api/stt", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ audio, mimeType: blob.type }),
+          });
+          const body = (await res.json()) as { text?: string; error?: string };
+          setSttResult(body.text ?? `STT failed: ${body.error ?? res.status}`);
+          logRow("api", "stt_result", body.text ?? body.error ?? "no text");
+        })();
+      };
+      recorderRef.current = { recorder, chunks };
+      setRecording(true);
+      recorder.start();
+      logRow("api", "stt_recording", "recording — click stop when done");
+    } catch (err) {
+      setRecording(false);
+      logRow("api", "stt_error", err instanceof Error ? err.message : String(err));
+    }
+  }, [logRow]);
+
+  const stopRecording = useCallback(() => {
+    recorderRef.current?.recorder.stop();
+  }, []);
+
+  // ---- TTS test: type text -> hear it ----
+  const testTts = useCallback(async () => {
+    const text = ttsInput.trim();
+    if (!text) return;
+    const engine = await speakReply(text);
+    logRow("api", "tts_test", `spoken via ${engine}: "${text.slice(0, 80)}"`);
+  }, [logRow, speakReply, ttsInput]);
+
+  // ---- proactive: Nyra speaks first ----
+  useEffect(() => {
+    if (!proactiveOn) return;
+    const poll = setInterval(async () => {
+      if (agentBusyRef.current) return;
+      try {
+        const res = await fetch("/api/proactive", { method: "POST", cache: "no-store" });
+        const body = (await res.json()) as { nudge?: string | null; reason?: string; error?: string };
+        if (body.nudge) {
+          logRow("megamind", "proactive", body.nudge);
+          addTranscript("nyra", `${body.nudge} (proactive)`);
+          void speakReply(body.nudge);
+        } else if (body.reason && body.reason !== "cooldown") {
+          logRow("megamind", "proactive_silence", body.reason);
+        }
+      } catch {
+        /* keep ticking */
+      }
+    }, 90_000);
+    // One early tick so the toggle feels alive.
+    void fetch("/api/proactive", { method: "POST", cache: "no-store" }).then((r) => r.json()).then((b: { nudge?: string | null }) => {
+      if (b.nudge) {
+        addTranscript("nyra", `${b.nudge} (proactive)`);
+        void speakReply(b.nudge);
+      }
+    }).catch(() => undefined);
+    return () => clearInterval(poll);
+  }, [proactiveOn, addTranscript, logRow, speakReply]);
+
+  // ---- stop talk mode on unmount ----
+  useEffect(() => () => { recognitionRef.current?.abort(); }, []);
 
   // ---- connect / disconnect ----
   const disconnect = useCallback(() => {
@@ -429,7 +642,9 @@ export default function HarnessPage() {
       setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role: "user", text: `${text} (typed)` }]);
       setTextInput("");
     } else {
-      logRow("system", "text_send", "no live session — connect first");
+      // No Live session? The mega-mind still works: router -> agent/fast lane.
+      setTextInput("");
+      void askNyra(text, { source: "typed" });
     }
   };
 
@@ -442,7 +657,8 @@ export default function HarnessPage() {
     <div className="page">
       <h1>NYRA BRAIN — TEST HARNESS</h1>
       <p className="subtitle">
-        Gemini Live API · browser mic 16 kHz PCM + 1 fps video → direct WebSocket (ephemeral token via /api/session). Product bar: voice round-trip &lt; 2 s.
+        Mega-mind: Gemini Live for camera/surroundings · free-tier lanes (flash-lite + flash agent) for everything else ·
+        STT/TTS voice pipeline works without Live. Voice round-trip target &lt; 2 s.
       </p>
 
       <div className="chips">
@@ -454,6 +670,8 @@ export default function HarnessPage() {
         <span className="chip">SESSION <b>{sessionStart ? mmss : "00:00"}</b></span>
         <span className="chip">VERIFY STATE <b>{verifyState}</b></span>
         <span className="chip">SOS CANCEL WINDOW <b>{sosWindow ? "OPEN (say I'm okay)" : "closed"}</b></span>
+        <span className={`chip ${talkOn ? "ok" : ""}`}>MEGA-MIND LANE <b>{laneInfo ? `${laneInfo.lane} · ${laneInfo.model}` : "—"}</b>{agentBusy ? " · thinking…" : talkOn ? " · talk mode" : ""}</span>
+        <span className="chip">VOICE OUT <b>{voiceEngine}</b></span>
       </div>
 
       <div className="btnrow" style={{ marginBottom: 12 }}>
@@ -510,6 +728,58 @@ export default function HarnessPage() {
                 <button onClick={testReadAloud}>Test read-aloud</button>
                 <button className={sosWindow ? "warnbtn" : ""} disabled={!sosWindow} onClick={() => void sosRef.current?.cancel()}>Cancel SOS ("I'm okay")</button>
               </div>
+            </div>
+          </div>
+
+          <div className="panel">
+            <h2>Voice + talk mode (free lanes — no Live session needed)</h2>
+            <div className="body">
+              <p className="note">
+                Nyra as a person on a call: speak (browser STT) → the mega-mind router picks the fast lane (free, generic
+                questions) or the agent lane (tools + internet) → she answers aloud in her own voice. Gemini Live stays
+                reserved for camera/surroundings turns — it is hard-capped (5 RPM / 65K TPM / 20 sessions/day).
+              </p>
+              <div className="btnrow" style={{ marginBottom: 8 }}>
+                {talkOn ? (
+                  <button className="danger" onClick={stopTalkMode}>Stop talk mode</button>
+                ) : (
+                  <button className="primary" onClick={startTalkMode}>Start talk mode (STT → mega-mind → TTS)</button>
+                )}
+                <button
+                  className={proactiveOn ? "warnbtn" : ""}
+                  onClick={() => {
+                    setProactiveOn((p) => !p);
+                    logRow("megamind", "proactive_toggle", proactiveOn ? "Nyra speaks first: OFF" : "Nyra speaks first: ON (tick every 90 s)");
+                  }}
+                >
+                  Nyra speaks first: {proactiveOn ? "ON" : "OFF"}
+                </button>
+              </div>
+
+              <h3 style={{ margin: "8px 0 4px", fontSize: 13 }}>Voice-to-text test (server STT route)</h3>
+              <div className="btnrow">
+                {recording ? (
+                  <button className="warnbtn" onClick={stopRecording}>Stop recording &amp; transcribe</button>
+                ) : (
+                  <button onClick={() => void recordClip()}>Record clip → /api/stt</button>
+                )}
+              </div>
+              {sttResult && <div className="note" style={{ marginTop: 6 }}>STT: “{sttResult}”</div>}
+
+              <h3 style={{ margin: "10px 0 4px", fontSize: 13 }}>Text-to-voice test (server TTS route)</h3>
+              <div className="btnrow">
+                <input
+                  type="text"
+                  placeholder="Type anything for Nyra to say aloud…"
+                  value={ttsInput}
+                  onChange={(e) => setTtsInput(e.target.value)}
+                />
+                <button onClick={() => void testTts()}>Say it (Kore voice)</button>
+              </div>
+              <p className="note" style={{ marginTop: 6 }}>
+                Server route: gemini-2.5-flash-preview-tts → WAV. If the TTS model is not enabled on your key, it falls
+                back to the browser&apos;s built-in speechSynthesis automatically (shown in the VOICE OUT chip).
+              </p>
             </div>
           </div>
 

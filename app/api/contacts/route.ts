@@ -8,15 +8,17 @@ interface ContactInput {
   name?: unknown;
   relation?: unknown;
   phone?: unknown;
+  telegramChatId?: unknown;
 }
 
 function validateContact(input: ContactInput): { contact: Contact } | { error: string } {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   const relation = typeof input.relation === "string" && input.relation.trim() ? input.relation.trim() : "family";
   const phone = typeof input.phone === "string" && input.phone.trim() ? input.phone.trim() : null;
+  const telegramChatId = typeof input.telegramChatId === "string" && input.telegramChatId.trim() ? input.telegramChatId.trim() : null;
   if (!name) return { error: "name is required" };
   if (phone && !/^\+?[0-9\s-]{7,16}$/.test(phone)) return { error: `phone "${phone}" does not look like a valid number` };
-  return { contact: { id: nextId("ct"), name, relation, phone } };
+  return { contact: { id: nextId("ct"), name, relation, phone, telegramChatId } };
 }
 
 export async function GET(): Promise<NextResponse> {

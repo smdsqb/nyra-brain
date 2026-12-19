@@ -47,6 +47,18 @@ export interface Contact {
   relation: string;
   /** E.164 or null when no number is on file (delivery is then simulated only). */
   phone: string | null;
+  /** Telegram chat id — the zero-verification notify channel (see lib/channels.ts). */
+  telegramChatId?: string | null;
+}
+
+// ---------- Mega-mind conductor memory ----------
+
+export interface ConversationTurn {
+  ts: string;
+  role: "user" | "nyra";
+  lane?: "live" | "agent" | "fast";
+  model?: string;
+  text: string;
 }
 
 // ---------- Events / notifications ----------

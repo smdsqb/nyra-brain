@@ -158,8 +158,22 @@ Everything the glasses will call is already HTTP-shaped:
 | `/api/verification` | GET / POST | Verification state machine: GET state; POST `{action: start \| bottle_shown \| frames_captured \| label_parsed \| parse_failed \| user_confirmed \| cancel \| reset}` → returns `{session, effects[], match?}`. |
 | `/api/parse-label` | POST | `{frames: [base64JPEG ≤3]}` → strict label JSON. |
 | `/api/directions` | POST | `{destination, origin?: {lat,lng}}` → steps + traffic availability. |
-| `/api/transit` | POST | `{query}` → `{live: boolean, ...}` — live only when keyed. |
+| `/api/transit` | POST | `{query, origin?: {lat,lng}}` → `{live: boolean, ...}` — TRANSIT_API_KEY feed primary, Google Maps transit (`mode=transit&departure_time=now`) as automatic fallback, honest `live:false` otherwise. |
 | `/api/memory` | GET / POST | Session memory. |
+| `/api/agent` | POST | **Mega-mind free lanes**: `{text, origin?}` → router picks the agent lane (function-calling loop: directions/transit/notify/memory + Google Search grounding) or the fast lane (direct answer) → `{lane, model, reply, toolsUsed}`. |
+| `/api/stt` | POST | `{audio (base64), mimeType}` → `{text}` — server speech-to-text (browser-independent fallback for talk mode). |
+| `/api/tts` | POST | `{text}` → `{audio (WAV), voice}` via gemini-2.5-flash-preview-tts; `fallback:"browser"` if the model is unavailable on the key. |
+| `/api/proactive` | POST | Survey session state (doses due, pending verification, quiet time) → `{nudge}` or `{nudge: null}` — the tick behind "Nyra speaks first". |
+
+## Mega-mind: one Nyra, several model lanes
+
+`lib/megamind.ts` routes every turn to the cheapest lane that can serve it, because the Live model is hard-capped on the free tier (measured on the user's key: 5 RPM / 65K TPM / 20 sessions/day):
+
+- **live** — `gemini-live-1`: camera, surroundings, SOS/verification voice flow. Only lane that sees video.
+- **agent** — `gemini-2.5-flash` (free tier): function-calling loop with full server access (directions, transit, family notifications, memory) + Google Search grounding for the open internet; up to 5 rounds, with a graceful retry if the key rejects search+tools combined.
+- **fast** — `gemini-2.5-flash-lite` (free tier): generic questions answered directly at zero Live cost.
+
+The **conductor** (`conductorContext`) injects the same brief into every lane — current time, long-term facts, the last 10 shared turns — so whichever model answers, the user hears one person. Turns are recorded back into `store.conversation`. The persona (`lib/prompts.ts`) explicitly forbids mentioning lanes or models: Nyra is one person on a call with full access. Proactive initiative: the harness polls `/api/proactive` every 90 s; a 5-minute cooldown and a "SKIP" path keep silence a first-class answer.
 
 **Media-source abstraction — swap hardware, not the brain:** `lib/sources.ts` defines the `MediaSource` interface (start / captureFrame / captureBurst / setMuted / attachVideo / stop) with two implementations:
 
@@ -174,8 +188,8 @@ The Live API enforces per-session limits (~15 min audio-only, ~2 min with video 
 
 ## Limitations (honest list)
 
-- **In-memory store** (`lib/store.ts`): schedule/contacts/events/memory live per serverless instance (globalThis). Perfect for the test harness; production needs a durable store behind the same REST shapes.
-- **Contacts are seeded demo config** (Maya / Arjun / Priya, no numbers on file) → fan-out is simulated until real numbers are POSTed and Twilio keys are set.
+- **In-memory store** (`lib/store.ts`): schedule/contacts/events/memory/conversation live per serverless instance (globalThis). Perfect for the test harness; production needs a durable store behind the same REST shapes.
+- **Contacts are seeded demo config** (Maya / Arjun / Priya, no numbers on file) → fan-out is simulated until real numbers are POSTed and a notify provider is configured (Twilio / Telnyx / Telegram — priority in `lib/channels.ts`).
 - **OSM fallback** uses public Nominatim/OSRM demo servers (rate-limited, no SLA, no traffic data). Add `MAPS_API_KEY` for Google quality + traffic.
 - **Transit**: the generic `TRANSIT_API_URL` pass-through expects a REST feed that already returns shaped JSON; GTFS-RT protobuf parsing is out of scope for the harness.
 - **Latency & 10-minute soak** were not measurable in the build sandbox (no Gemini key); the instruments are built and the paths are unit/smoke tested.

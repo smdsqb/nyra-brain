@@ -185,23 +185,97 @@ export async function getDirections(
   return key ? directionsGoogle(origin, destination, key) : directionsOSM(origin, destination);
 }
 
-export async function getTransit(query: string): Promise<TransitResult> {
+interface GoogleTransitLeg {
+  departure_time?: { text?: string };
+  arrival_time?: { text?: string };
+  steps?: {
+    travel_mode?: string;
+    transit_details?: {
+      line?: { short_name?: string; name?: string; vehicles?: { name?: string }[] };
+      headsign?: string;
+      num_stops?: number;
+      departure_stop?: { name?: string };
+      arrival_stop?: { name?: string };
+    };
+  }[];
+}
+
+interface GoogleTransitResponse {
+  status?: string;
+  routes?: { legs?: GoogleTransitLeg[]; fare?: { text?: string } }[];
+}
+
+function describeTransitLegs(route: NonNullable<GoogleTransitResponse["routes"]>[number], dest: string): string {
+  const leg = route.legs?.[0];
+  if (!leg) return "No transit leg found.";
+  const lines: string[] = [];
+  const dep = leg.departure_time?.text ?? "now";
+  const arr = leg.arrival_time?.text ?? "?";
+  const ride = leg.steps?.filter((s) => s.travel_mode === "TRANSIT" && s.transit_details) ?? [];
+  const lineDesc = ride
+    .map((s) => {
+      const t = s.transit_details!;
+      const line = t.line?.short_name ?? t.line?.name ?? "line";
+      return `${line} towards ${t.headsign ?? "?"} from ${t.departure_stop?.name ?? "?"} to ${t.arrival_stop?.name ?? "?"} (${t.num_stops ?? "?"} stops)`;
+    })
+    .join("; then ");
+  lines.push(`Depart ${dep}, arrive around ${arr}.`);
+  if (lineDesc) lines.push(lineDesc + ".");
+  if (route.fare?.text) lines.push(`Fare about ${route.fare.text}.`);
+  lines.push(`Destination: ${dest}.`);
+  return lines.join(" ");
+}
+
+/**
+ * Transit: TRANSIT_API_KEY + TRANSIT_API_URL pass-through feed is primary
+ * (the dedicated provider the user signed up for). Without it — or when it
+ * fails — the existing MAPS_API_KEY covers transit automatically: Google's
+ * Directions API `mode=transit&departure_time=now` returns near-real-time
+ * departures (GTFS schedule blended with live service alerts/positions).
+ * Honest downgrade chain: feed -> google-maps-transit -> { live: false }.
+ */
+export async function getTransit(query: string, origin?: { lat: number; lng: number } | null): Promise<TransitResult> {
+  // 1) Dedicated transit feed (TRANSIT_API_KEY + TRANSIT_API_URL) — primary.
   const key = process.env.TRANSIT_API_KEY?.trim();
   const feedUrl = process.env.TRANSIT_API_URL?.trim();
-  if (!key || !feedUrl) {
-    return {
-      live: false,
-      source: "none",
-      answer: null,
-    };
+  if (key && feedUrl) {
+    try {
+      const url = feedUrl.includes("?") ? `${feedUrl}&apikey=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}` : `${feedUrl}?apikey=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}`;
+      const res = await fetch(url, { headers: { "User-Agent": UA } });
+      if (res.ok) {
+        const json: unknown = await res.json();
+        return { live: true, source: feedUrl, answer: "Live transit data fetched — see raw payload.", raw: json };
+      }
+    } catch {
+      // fall through to the Google Maps fallback
+    }
   }
-  try {
-    const url = feedUrl.includes("?") ? `${feedUrl}&apikey=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}` : `${feedUrl}?apikey=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}`;
-    const res = await fetch(url, { headers: { "User-Agent": UA } });
-    if (!res.ok) return { live: false, source: "transit-api", answer: null };
-    const json: unknown = await res.json();
-    return { live: true, source: feedUrl, answer: "Live transit data fetched — see raw payload.", raw: json };
-  } catch {
-    return { live: false, source: "transit-api", answer: null };
+
+  // 2) Google Maps transit directions — fallback that needs no extra account.
+  const mapsKey = process.env.MAPS_API_KEY?.trim();
+  if (mapsKey) {
+    const destQuery = origin ? `${query}` : `${query}`;
+    const o = origin ?? null;
+    // Resolve the destination from the query (geocode through the Directions
+    // API itself by passing the text as destination) and use the device
+    // location (or the query text) as origin.
+    const originParam = o ? `${o.lat},${o.lng}` : destQuery;
+    const url =
+      `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(originParam)}` +
+      `&destination=${encodeURIComponent(destQuery)}&mode=transit&departure_time=now&alternatives=false&key=${mapsKey}`;
+    try {
+      const res = await fetch(url);
+      const json = (await res.json()) as GoogleTransitResponse;
+      const route = json.routes?.[0];
+      if (json.status === "OK" && route?.legs?.[0]) {
+        const answer = describeTransitLegs(route, destQuery);
+        return { live: true, source: "google-maps-transit (near-real-time)", answer, raw: json };
+      }
+      return { live: false, source: "google-maps-transit", answer: null, raw: json.status ?? null };
+    } catch {
+      return { live: false, source: "google-maps-transit", answer: null };
+    }
   }
+
+  return { live: false, source: "none", answer: null };
 }

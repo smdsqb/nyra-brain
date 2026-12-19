@@ -1,0 +1,137 @@
+/**
+ * lib/channels.ts — provider-agnostic family notification fan-out.
+ *
+ * Twilio is the original provider, but its trial/gating requires a verified
+ * caller ID or number purchase before ANY outbound send. The user cannot
+ * complete that verification right now, so the same pipeline can ride on:
+ *
+ *   twilio    — TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_FROM_NUMBER
+ *               (SMS ~$0.0079/msg + voice; needs number/verification)
+ *   telnyx    — TELNYX_API_KEY + TELNYX_FROM_NUMBER
+ *               (SMS ~$0.004/msg — about half Twilio's rate; a purchased
+ *               number sends immediately, no destination pre-verification)
+ *   telegram  — TELEGRAM_BOT_TOKEN (contact.telegramChatId per contact)
+ *               (free, zero verification, instant; text-only)
+ *   none      — simulated delivery (harness default)
+ *
+ * Priority: twilio > telnyx > telegram > simulated. Voice calls remain
+ * Twilio-only; on telnyx/telegram a voice request degrades to text + note.
+ */
+
+import type { Contact, FanoutResult } from "./types";
+import { placeCall, sendSMS, twilioConfig, type TwilioConfig } from "./twilio";
+
+export type NotifyProvider = "twilio" | "telnyx" | "telegram" | "none";
+
+export interface NotifyConfig {
+  provider: NotifyProvider;
+  twilio?: TwilioConfig;
+  telnyxKey?: string;
+  telnyxFrom?: string;
+  telegramToken?: string;
+  detail: string;
+}
+
+export function notifyConfig(): NotifyConfig {
+  const twilio = twilioConfig();
+  if (twilio) {
+    return { provider: "twilio", twilio, detail: "Twilio SMS/voice" };
+  }
+  const telnyxKey = process.env.TELNYX_API_KEY?.trim();
+  const telnyxFrom = process.env.TELNYX_FROM_NUMBER?.trim();
+  if (telnyxKey && telnyxFrom) {
+    return { provider: "telnyx", telnyxKey, telnyxFrom, detail: "Telnyx SMS (no destination pre-verification needed)" };
+  }
+  const telegramToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (telegramToken) {
+    return { provider: "telegram", telegramToken, detail: "Telegram bot messages (free, needs contact.telegramChatId)" };
+  }
+  return { provider: "none", detail: "Simulated (no notify provider env vars set)" };
+}
+
+async function telnyxSend(key: string, from: string, to: string, text: string): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const res = await fetch("https://api.telnyx.com/v2/messages", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ to, from, text }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { data?: { id?: string }; errors?: { detail?: string }[] };
+    if (!res.ok) {
+      return { ok: false, detail: `Telnyx HTTP ${res.status}: ${json.errors?.[0]?.detail ?? "unknown error"}` };
+    }
+    return { ok: true, detail: `Telnyx id=${json.data?.id ?? "?"}` };
+  } catch (err) {
+    return { ok: false, detail: `Telnyx request failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+async function telegramSend(token: string, chatId: string, text: string): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
+    if (!res.ok || !json.ok) {
+      return { ok: false, detail: `Telegram HTTP ${res.status}: ${json.description ?? "unknown error"}` };
+    }
+    return { ok: true, detail: "Telegram message delivered" };
+  } catch (err) {
+    return { ok: false, detail: `Telegram request failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Fan a notification out to the family contacts over the best configured
+ * channel. Simulated when no provider is configured or the contact has no
+ * reachable address.
+ */
+export async function fanoutToContacts(
+  contacts: Contact[],
+  message: string,
+  spokenMessage: string,
+  opts: { voice?: boolean } = {},
+): Promise<FanoutResult[]> {
+  const cfg = notifyConfig();
+  const results: FanoutResult[] = [];
+
+  for (const contact of contacts) {
+    const channel = opts.voice ? "voice" : "sms";
+
+    // Per-contact Telegram address works regardless of provider priority if
+    // no phone-capable provider is configured.
+    if (cfg.provider === "twilio" && contact.phone) {
+      const res = opts.voice
+        ? await placeCall(cfg.twilio!, contact.phone, spokenMessage)
+        : await sendSMS(cfg.twilio!, contact.phone, message);
+      results.push({ contact: contact.name, channel, simulated: false, ok: res.ok, detail: res.detail });
+      continue;
+    }
+    if (cfg.provider === "telnyx" && contact.phone) {
+      const res = await telnyxSend(cfg.telnyxKey!, cfg.telnyxFrom!, contact.phone, opts.voice ? `${spokenMessage} (voice calls run on Twilio only)` : message);
+      results.push({ contact: contact.name, channel, simulated: false, ok: res.ok, detail: res.detail });
+      continue;
+    }
+    if (cfg.provider === "telegram" && contact.telegramChatId) {
+      const res = await telegramSend(cfg.telegramToken!, contact.telegramChatId, opts.voice ? `${spokenMessage} (voice calls run on Twilio only)` : message);
+      results.push({ contact: contact.name, channel, simulated: false, ok: res.ok, detail: res.detail });
+      continue;
+    }
+
+    const why = !cfg.provider || cfg.provider === "none"
+      ? "Simulated (no notify provider configured)"
+      : cfg.provider === "telegram"
+        ? "Simulated (no telegramChatId on this contact)"
+        : "Simulated (no phone number on file for this contact)";
+    results.push({ contact: contact.name, channel, simulated: true, ok: true, detail: why });
+  }
+  return results;
+}
+
+/** Human-readable provider banner for logs / the UI. */
+export function providerBanner(): string {
+  const cfg = notifyConfig();
+  return `${cfg.provider.toUpperCase()} — ${cfg.detail}`;
+}

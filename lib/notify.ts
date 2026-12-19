@@ -2,11 +2,12 @@
  * lib/notify.ts — the family-notification pipeline. One helper used by
  * /api/notify, /api/verification and the SOS flow: persists an event, creates
  * an alert card (the future caregiver-app feed), and fans out to contacts via
- * Twilio when configured — simulated otherwise.
+ * the best configured channel (Twilio / Telnyx / Telegram — see lib/channels.ts),
+ * simulated otherwise.
  */
 
 import { addEvent, nextId, type NyraStore } from "./store";
-import { fanoutToContacts } from "./twilio";
+import { fanoutToContacts, providerBanner } from "./channels";
 import type { AlertCard, FanoutResult, NotificationType, Severity } from "./types";
 
 export interface PushNotificationInput {
@@ -37,6 +38,7 @@ export async function pushNotification(store: NyraStore, input: PushNotification
         ok: f.ok,
       });
     }
+    addEvent(store, "twilio", "fanout_provider", providerBanner());
   }
 
   const card: AlertCard = {

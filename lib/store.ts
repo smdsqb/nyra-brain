@@ -7,7 +7,7 @@
  * contract + REST surface stay identical when this swaps to a durable store.
  */
 
-import type { AlertCard, Contact, EventEntry, ScheduleItem, Severity } from "./types";
+import type { AlertCard, Contact, ConversationTurn, EventEntry, ScheduleItem, Severity } from "./types";
 import { createSession, type VerificationSession } from "./verification";
 
 export interface NyraStore {
@@ -20,6 +20,8 @@ export interface NyraStore {
   memory: Record<string, string>;
   /** Keys like "metformin:500:morning:2026-12-19" recorded as taken. */
   doseTakenKeys: string[];
+  /** Shared conversation memory across all mega-mind lanes (see lib/megamind.ts). */
+  conversation: ConversationTurn[];
 }
 
 /** Demo contacts so the SOS fan-out works out of the box. Replace via POST /api/contacts. */
@@ -40,6 +42,7 @@ export function freshStore(): NyraStore {
     verification: createSession(new Date().toISOString()),
     memory: {},
     doseTakenKeys: [],
+    conversation: [],
   };
 }
 
@@ -86,5 +89,6 @@ export function clearSession(store: NyraStore): void {
   store.alerts = [];
   store.memory = {};
   store.doseTakenKeys = [];
+  store.conversation = [];
   store.verification = createSession(new Date().toISOString());
 }
