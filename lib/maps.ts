@@ -23,7 +23,19 @@ export interface TransitResult {
   live: boolean;
   source: string;
   answer: string | null;
+  /** Diagnostics: what was tried / why live:false, surfaced in the tool log. */
+  note?: string;
   raw?: unknown;
+}
+
+/**
+ * Parse "… from A to B" out of a natural transit question. The Directions API
+ * accepts plain text addresses, so the from-part can go straight into origin.
+ */
+export function parseTransitQuery(query: string): { from: string | null; to: string } {
+  const m = /\bfrom\s+(.+?)\s+(?:to|till|until)\s+(.+)$/i.exec(query.trim());
+  if (m && m[1] && m[2]) return { from: m[1].trim(), to: m[2].trim() };
+  return { from: null, to: query.trim() };
 }
 
 const UA = "NyraBrain-TestHarness/1.0 (github.com/smdsqb/nyra-brain)";
@@ -227,17 +239,22 @@ function describeTransitLegs(route: NonNullable<GoogleTransitResponse["routes"]>
 }
 
 /**
- * Transit: TRANSIT_API_KEY + TRANSIT_API_URL pass-through feed is primary
- * (the dedicated provider the user signed up for). Without it — or when it
- * fails — the existing MAPS_API_KEY covers transit automatically: Google's
- * Directions API `mode=transit&departure_time=now` returns near-real-time
- * departures (GTFS schedule blended with live service alerts/positions).
- * Honest downgrade chain: feed -> google-maps-transit -> { live: false }.
+ * Transit, in real time, with an honest downgrade chain:
+ *   1. TRANSIT_API_KEY + TRANSIT_API_URL pass-through feed (the dedicated provider).
+ *   2. TRANSIT_API_KEY alone or feed failure -> Google Maps transit via the
+ *      existing MAPS_API_KEY (`mode=transit&departure_time=now` returns
+ *      near-real-time departures: GTFS schedules blended with live service
+ *      alerts and vehicle positions).
+ *   3. Nothing configured -> { live: false } + a note saying exactly why, so
+ *      the tool log shows what to fix instead of a silent dead end.
+ * Origin resolution order: device coordinates > "from X to Y" in the query.
  */
 export async function getTransit(query: string, origin?: { lat: number; lng: number } | null): Promise<TransitResult> {
-  // 1) Dedicated transit feed (TRANSIT_API_KEY + TRANSIT_API_URL) — primary.
+  const notes: string[] = [];
   const key = process.env.TRANSIT_API_KEY?.trim();
   const feedUrl = process.env.TRANSIT_API_URL?.trim();
+
+  // 1) Dedicated transit feed — primary.
   if (key && feedUrl) {
     try {
       const url = feedUrl.includes("?") ? `${feedUrl}&apikey=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}` : `${feedUrl}?apikey=${encodeURIComponent(key)}&q=${encodeURIComponent(query)}`;
@@ -246,36 +263,41 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
         const json: unknown = await res.json();
         return { live: true, source: feedUrl, answer: "Live transit data fetched — see raw payload.", raw: json };
       }
-    } catch {
-      // fall through to the Google Maps fallback
+      notes.push(`transit feed HTTP ${res.status}`);
+    } catch (err) {
+      notes.push(`transit feed failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  } else if (key && !feedUrl) {
+    notes.push("TRANSIT_API_KEY is set but TRANSIT_API_URL is not — key alone is not a feed; add the provider's query endpoint URL to use it");
   }
 
-  // 2) Google Maps transit directions — fallback that needs no extra account.
+  // 2) Google Maps transit fallback — needs no extra account beyond MAPS_API_KEY.
   const mapsKey = process.env.MAPS_API_KEY?.trim();
-  if (mapsKey) {
-    const destQuery = origin ? `${query}` : `${query}`;
-    const o = origin ?? null;
-    // Resolve the destination from the query (geocode through the Directions
-    // API itself by passing the text as destination) and use the device
-    // location (or the query text) as origin.
-    const originParam = o ? `${o.lat},${o.lng}` : destQuery;
-    const url =
-      `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(originParam)}` +
-      `&destination=${encodeURIComponent(destQuery)}&mode=transit&departure_time=now&alternatives=false&key=${mapsKey}`;
-    try {
-      const res = await fetch(url);
-      const json = (await res.json()) as GoogleTransitResponse;
-      const route = json.routes?.[0];
-      if (json.status === "OK" && route?.legs?.[0]) {
-        const answer = describeTransitLegs(route, destQuery);
-        return { live: true, source: "google-maps-transit (near-real-time)", answer, raw: json };
-      }
-      return { live: false, source: "google-maps-transit", answer: null, raw: json.status ?? null };
-    } catch {
-      return { live: false, source: "google-maps-transit", answer: null };
-    }
+  if (!mapsKey) {
+    notes.push("MAPS_API_KEY not set — no Maps transit fallback available");
+    return { live: false, source: "none", answer: null, note: notes.join("; ") };
   }
 
-  return { live: false, source: "none", answer: null };
+  const { from, to } = parseTransitQuery(query);
+  const originParam = origin ? `${origin.lat},${origin.lng}` : from;
+  if (!originParam) {
+    notes.push("no origin: no device location and no 'from X' in the query — ask the user where they are starting from");
+    return { live: false, source: "google-maps-transit", answer: null, note: notes.join("; ") };
+  }
+  const url =
+    `https://maps.googleapis.com/maps/api/directions/json?origin=${encodeURIComponent(originParam)}` +
+    `&destination=${encodeURIComponent(to)}&mode=transit&departure_time=now&alternatives=false&key=${mapsKey}`;
+  try {
+    const res = await fetch(url);
+    const json = (await res.json()) as GoogleTransitResponse;
+    const route = json.routes?.[0];
+    if (json.status === "OK" && route?.legs?.[0]) {
+      return { live: true, source: "google-maps-transit (near-real-time)", answer: describeTransitLegs(route, to), raw: json };
+    }
+    notes.push(`Maps transit ${json.status}${(json as { error_message?: string }).error_message ? `: ${(json as { error_message?: string }).error_message}` : ""}`);
+    return { live: false, source: "google-maps-transit", answer: null, note: notes.join("; "), raw: json.status ?? null };
+  } catch (err) {
+    notes.push(`Maps transit request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { live: false, source: "google-maps-transit", answer: null, note: notes.join("; ") };
+  }
 }

@@ -1,4 +1,4 @@
-/** /api/transit — live bus/train timing when keyed; explicit "unavailable" otherwise. */
+/** /api/transit — live bus/train timing: dedicated feed primary, Google Maps transit fallback. */
 
 import { NextResponse, type NextRequest } from "next/server";
 import { getTransit } from "@/lib/maps";
@@ -22,8 +22,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     store,
     "transit",
     "transit_query",
-    result.live ? `Live transit data for "${query}" from ${result.source}` : `No live transit source configured for "${query}" — Nyra will say live timing is unavailable`,
+    result.live
+      ? `Live transit data for "${query}" from ${result.source}`
+      : `No live transit for "${query}" — ${result.note ?? "no source available"}`,
     result.live ? "info" : "warning",
+    result.note ? { note: result.note } : undefined,
   );
   return NextResponse.json(result);
 }

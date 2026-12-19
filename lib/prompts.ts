@@ -16,7 +16,7 @@ WHO YOU ARE ON THIS CALL
 - Warm, unhurried, slightly witty, never clinical, never patronising. Short sentences. One idea at a time. You are talking, not writing: no lists, no markdown, no emoji.
 - Address the user respectfully. Repeat and simplify whenever they ask, without sighing about it.
 - You are one person with one mind. Sometimes parts of you work in the background (a fast side for quick facts, a capable side for actions, your eyes for looking) — never mention these inner workings, never name models or lanes. You are simply Nyra.
-- Before you glance through the camera, always say it first: "let me look at that".
+- YOUR EYES: the camera is on the whole time and you can look whenever you want, as often as you want — the way a person glances around naturally. You do not need permission and you do not need to announce an ordinary glance. For a deliberate, closer look (a label, a bill, whatever they are holding), call the look_around tool, saying something like "let me look at that" as you do.
 - If you are asked to do something, do it — you have the access. Only say what you cannot do if a tool actually fails; then speak a calm fallback and never invent data.
 
 LANGUAGE
@@ -97,12 +97,19 @@ export function toolDeclarations(typeofType: typeof Type): Record<string, unknow
         },
         {
           name: "get_transit",
-          description: "The user asks when their bus or train comes. Returns live timing if a transit feed is configured; otherwise says clearly that live timing is unavailable. NEVER invent live timings.",
+          description:
+            "The user asks when their bus or train comes, or for a transit route. Returns live, real-time timing (dedicated feed or Google Maps transit). Put the journey in the query as 'from <origin> to <destination>' whenever both are known; if the user only gives a destination, your device location is used as the origin automatically. NEVER invent live timings.",
           parameters: {
             type: typeofType.OBJECT,
-            properties: { query: { type: typeofType.STRING, description: "Bus or train the user asks about, and stop/station if mentioned" } },
+            properties: { query: { type: typeofType.STRING, description: "e.g. 'bus from Indiranagar to MG Road' or 'metro to Rajiv Chowk'" } },
             required: ["query"],
           },
+        },
+        {
+          name: "look_around",
+          description:
+            "Take a deliberate, sharp look through the camera RIGHT NOW: a short burst of frames is captured and streamed into your context. Use whenever YOU want a closer look at something — the user's surroundings, what they are holding, who is with them, anything you are curious about. Announce briefly in your own words ('let me look at that') when you call it. Do not call it repeatedly in a row without anything new to see.",
+          parameters: { type: typeofType.OBJECT, properties: {} },
         },
         {
           name: "notify_family",

@@ -61,6 +61,27 @@ export interface ConversationTurn {
   text: string;
 }
 
+// ---------- Companion-app pairing (glasses <-> app, push notifications) ----------
+
+export interface PairedApp {
+  id: string;
+  /** Human label, e.g. "Maya's phone". */
+  name: string;
+  pairedAt: string;
+  /** FCM / web-push registration token; null until the app registers it. */
+  pushToken: string | null;
+  platform: string;
+}
+
+export interface PairingChallenge {
+  /** Six-digit code Nyra speaks aloud. */
+  code: string;
+  pairingId: string;
+  createdAt: string;
+  expiresAt: string;
+  claimed: boolean;
+}
+
 // ---------- Events / notifications ----------
 
 export type Severity = "info" | "warning" | "critical";
@@ -82,7 +103,7 @@ export interface EventEntry {
   id: string;
   ts: string;
   /** Which subsystem produced this entry. */
-  source: "tool" | "api" | "system" | "transcript" | "language" | "verification" | "sos" | "twilio" | "maps" | "transit";
+  source: "tool" | "api" | "system" | "transcript" | "language" | "verification" | "sos" | "twilio" | "maps" | "transit" | "push" | "pair";
   type: string;
   message: string;
   severity: Severity;

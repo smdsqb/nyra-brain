@@ -7,7 +7,7 @@
  * contract + REST surface stay identical when this swaps to a durable store.
  */
 
-import type { AlertCard, Contact, ConversationTurn, EventEntry, ScheduleItem, Severity } from "./types";
+import type { AlertCard, Contact, ConversationTurn, EventEntry, PairedApp, PairingChallenge, ScheduleItem, Severity } from "./types";
 import { createSession, type VerificationSession } from "./verification";
 
 export interface NyraStore {
@@ -22,6 +22,10 @@ export interface NyraStore {
   doseTakenKeys: string[];
   /** Shared conversation memory across all mega-mind lanes (see lib/megamind.ts). */
   conversation: ConversationTurn[];
+  /** Active pairing challenges (6-digit codes Nyra speaks; see lib/pairing.ts). */
+  pairings: PairingChallenge[];
+  /** Paired companion apps — the primary notification channel (push). */
+  pairedApps: PairedApp[];
 }
 
 /** Demo contacts so the SOS fan-out works out of the box. Replace via POST /api/contacts. */
@@ -43,6 +47,8 @@ export function freshStore(): NyraStore {
     memory: {},
     doseTakenKeys: [],
     conversation: [],
+    pairings: [],
+    pairedApps: [],
   };
 }
 

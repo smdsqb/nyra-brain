@@ -135,3 +135,60 @@ export function providerBanner(): string {
   const cfg = notifyConfig();
   return `${cfg.provider.toUpperCase()} — ${cfg.detail}`;
 }
+
+// ---------------------------------------------------------------------------
+// Companion-app push: the PRIMARY notification channel once an app is paired
+// (see lib/pairing.ts). SMS/Telegram remain fallbacks for family without the
+// app. Delivery uses the FCM HTTP legacy API when FIREBASE_SERVER_KEY is set;
+// otherwise the push is logged as simulated so the flow stays testable.
+// ---------------------------------------------------------------------------
+
+export interface PushDelivery {
+  app: string;
+  ok: boolean;
+  simulated: boolean;
+  detail: string;
+}
+
+export async function sendPushToPairedApps(
+  pairedApps: { id: string; name: string; pushToken: string | null }[],
+  title: string,
+  bodyText: string,
+  data?: Record<string, unknown>,
+): Promise<PushDelivery[]> {
+  const serverKey = process.env.FIREBASE_SERVER_KEY?.trim();
+  const deliveries: PushDelivery[] = [];
+
+  for (const app of pairedApps) {
+    if (!app.pushToken) {
+      deliveries.push({ app: app.name, ok: true, simulated: true, detail: "paired but no push token registered yet" });
+      continue;
+    }
+    if (!serverKey) {
+      deliveries.push({ app: app.name, ok: true, simulated: true, detail: `push simulated (FIREBASE_SERVER_KEY not set; token ${app.pushToken.slice(0, 12)}… present)` });
+      continue;
+    }
+    try {
+      const res = await fetch("https://fcm.googleapis.com/fcm/send", {
+        method: "POST",
+        headers: { Authorization: `key=${serverKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: app.pushToken,
+          priority: "high",
+          notification: { title, body: bodyText, sound: "default" },
+          ...(data ? { data } : {}),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { success?: number; failure?: number; results?: { error?: string }[] };
+      deliveries.push({
+        app: app.name,
+        ok: res.ok && json.failure !== 1,
+        simulated: false,
+        detail: res.ok ? `FCM delivered (success=${json.success ?? "?"})` : `FCM HTTP ${res.status}: ${json.results?.[0]?.error ?? "unknown error"}`,
+      });
+    } catch (err) {
+      deliveries.push({ app: app.name, ok: false, simulated: false, detail: `FCM request failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+  return deliveries;
+}

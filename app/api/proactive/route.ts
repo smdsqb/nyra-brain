@@ -6,7 +6,8 @@
  * pending, family alerts, how long the call has been quiet) and asks the fast
  * model — with the shared conductor memory — whether there is something worth
  * saying right now, and what. Returns { nudge: null } when there is not, so
- * silence is a first-class answer (no nagging).
+ * silence is a first-class answer (no nagging). No cooldown: the composer
+ * itself decides when silence is better — real time, not throttled.
  */
 
 import { GoogleGenAI } from "@google/genai";
@@ -17,7 +18,6 @@ import { PROACTIVE_INSTRUCTION } from "@/lib/prompts";
 
 export const runtime = "nodejs";
 
-const NUDGE_COOLDOWN_MS = 5 * 60_000;
 const QUIET_WARN_MS = 30 * 60_000;
 
 interface Situation {
@@ -71,12 +71,6 @@ export async function POST(): Promise<NextResponse> {
 
   const store = getStore();
   const now = new Date();
-
-  // Cooldown: never nudge twice within 5 minutes.
-  const lastProactive = [...store.conversation].reverse().find((t) => t.role === "nyra" && t.text.startsWith("[proactive]"));
-  if (lastProactive && now.getTime() - new Date(lastProactive.ts).getTime() < NUDGE_COOLDOWN_MS) {
-    return NextResponse.json({ nudge: null, reason: "cooldown" });
-  }
 
   const situation = surveySituation(store, now);
   if (!situation.shouldConsider) {

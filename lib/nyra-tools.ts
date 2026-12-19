@@ -271,6 +271,8 @@ export interface ExecutorDeps {
   verification: VerificationDriver;
   sos: SosDriver;
   onReadAloud: () => Promise<string[]>;
+  /** Deliberate closer look: burst-capture frames and stream them into the session. */
+  onLookAround: () => Promise<string[]>;
 }
 
 interface ContactListResponse {
@@ -278,7 +280,7 @@ interface ContactListResponse {
 }
 
 export function createToolExecutor(deps: ExecutorDeps) {
-  const { ctx, verification, sos, onReadAloud } = deps;
+  const { ctx, verification, sos, onReadAloud, onLookAround } = deps;
   const unknownCallAttempts = new Map<string, number>();
 
   async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -296,6 +298,16 @@ export function createToolExecutor(deps: ExecutorDeps) {
           frames_sent: frames.length,
           instruction:
             "The frames are now in your video context. Read ALL visible text aloud verbatim — labels, bills, currency notes alike — in the user's language. If the text is blurry or too dark, ask the user to hold steady or move to better light, capture once more, and then read.",
+        };
+      }
+
+      case "look_around": {
+        const frames = await onLookAround();
+        return {
+          ok: frames.length > 0,
+          frames_sent: frames.length,
+          instruction:
+            "The frames are now in your video context. Describe what you see — naturally, in your own voice, in the user's language. If the user asked about something specific, answer it from the frames. If the frames are blurry or too dark, ask the user to hold steady or move to better light and look once more.",
         };
       }
 
@@ -388,18 +400,37 @@ export function createToolExecutor(deps: ExecutorDeps) {
 
       case "get_transit": {
         const query = String(args.query ?? "").trim();
-        const res = await fetchJson<{ live: boolean; source: string; answer: string | null }>("/api/transit", {
+        // Device location as origin (the query's "from X" wins if present —
+        // the server parses it out).
+        const origin = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
+          if (typeof navigator === "undefined" || !navigator.geolocation) return resolve(null);
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+            () => resolve(null),
+            { timeout: 5000, maximumAge: 60000 },
+          );
+        });
+        const res = await fetchJson<{ live: boolean; source: string; answer: string | null; note?: string }>("/api/transit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query }),
+          body: JSON.stringify({ query, origin }),
         });
-        ctx.log("transit", "transit_query", `"${query}" live=${res.live} source=${res.source}`);
+        ctx.log("transit", "transit_query", `"${query}" live=${res.live} source=${res.source}${res.note ? ` — ${res.note}` : ""}`);
         if (!res.live) {
+          if (res.note?.includes("no origin")) {
+            return {
+              ok: false,
+              live: false,
+              instruction:
+                "You need to know where the user is starting from. Ask the user once where they are starting from (or which stop), then call get_transit again with 'from <place> to <destination>' in the query.",
+            };
+          }
           return {
             ok: true,
             live: false,
+            note: res.note,
             instruction:
-              "Live timing is NOT available. Say clearly that live timing is unavailable right now. You may share only general schedule knowledge if you genuinely have it, without any invented times.",
+              "Live timing is unavailable right now. Say clearly that live timing is unavailable. You may share only general schedule knowledge if you genuinely have it, without any invented times.",
           };
         }
         return { ok: true, live: true, data: res.answer, instruction: "Present the live timings exactly as given in `data`." };

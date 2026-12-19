@@ -88,7 +88,7 @@ The app runs with **only `GEMINI_API_KEY` set**; every optional integration degr
 
 Single page, zero design effort:
 
-- **Video preview** — webcam via getUserMedia, *Capture frame* button, *1 fps feed* toggle (frames stream into the Live session for native video understanding).
+- **Video preview** — webcam via getUserMedia, *Capture frame* button. **Full-time video**: the 1 fps feed streams for the whole session, no toggle — Nyra's eyes are always on. She glances whenever she wants (no permission needed) and can call the `look_around` tool for a sharp 3-frame burst whenever she decides to.
 - **Mic level meter + mute** — AudioWorklet captures 16 kHz 16-bit PCM; Nyra's voice plays back at 24 kHz. Barge-in (user interruption) drains playback instantly.
 - **Conversation transcript** — user + Nyra turns, with live partial transcription.
 - **TOOL EVENT LOG** — every function call, result, language detection, notification and verification transition, timestamped, monospace.
@@ -163,7 +163,19 @@ Everything the glasses will call is already HTTP-shaped:
 | `/api/agent` | POST | **Mega-mind free lanes**: `{text, origin?}` → router picks the agent lane (function-calling loop: directions/transit/notify/memory + Google Search grounding) or the fast lane (direct answer) → `{lane, model, reply, toolsUsed}`. |
 | `/api/stt` | POST | `{audio (base64), mimeType}` → `{text}` — server speech-to-text (browser-independent fallback for talk mode). |
 | `/api/tts` | POST | `{text}` → `{audio (WAV), voice}` via gemini-2.5-flash-preview-tts; `fallback:"browser"` if the model is unavailable on the key. |
-| `/api/proactive` | POST | Survey session state (doses due, pending verification, quiet time) → `{nudge}` or `{nudge: null}` — the tick behind "Nyra speaks first". |
+| `/api/proactive` | POST | Survey session state (doses due, pending verification, quiet time) → `{nudge}` or `{nudge: null}` — the tick behind "Nyra speaks first". No cooldown. |
+| `/api/pair` | GET / POST | Glasses ↔ companion app pairing. POST `{action:"start"}` → 6-digit code (Nyra speaks it); `{action:"claim", code, name?, pushToken?, platform?}` binds the app; `{action:"remove", id}` unpairs. |
+
+## Notifications without SMS: companion-app pairing + push
+
+SMS/Telnyx/Telegram are **fallbacks** for family members without the app. The primary channel is **push to the paired companion app**:
+
+1. Glasses (or harness) `POST /api/pair {action:"start"}` → server mints a 6-digit code (10-minute TTL, single-claim).
+2. **Nyra speaks the code** — the glasses have no display, so she is the screen: "Open the Nyra app and enter 4 8 2 9 1 3".
+3. The app claims it: `POST /api/pair {action:"claim", code, name:"Maya's phone", pushToken:"<FCM token>", platform:"android"}`. The push token rides along in the same call — one round trip, paired.
+4. From then on every notification (`pushNotification`) is delivered to all paired apps by push (FCM when `FIREBASE_SERVER_KEY` is set; simulated in the tool log otherwise) **and** to contacts by SMS/Telegram only if `fanout:true` was requested.
+
+Same pairing pattern as YouTube TV / Bluetooth: the human carries the secret because the glasses cannot display or type. Re-pair = new code; unpair = `action:"remove"`.
 
 ## Mega-mind: one Nyra, several model lanes
 
@@ -173,7 +185,7 @@ Everything the glasses will call is already HTTP-shaped:
 - **agent** — `gemini-2.5-flash` (free tier): function-calling loop with full server access (directions, transit, family notifications, memory) + Google Search grounding for the open internet; up to 5 rounds, with a graceful retry if the key rejects search+tools combined.
 - **fast** — `gemini-2.5-flash-lite` (free tier): generic questions answered directly at zero Live cost.
 
-The **conductor** (`conductorContext`) injects the same brief into every lane — current time, long-term facts, the last 10 shared turns — so whichever model answers, the user hears one person. Turns are recorded back into `store.conversation`. The persona (`lib/prompts.ts`) explicitly forbids mentioning lanes or models: Nyra is one person on a call with full access. Proactive initiative: the harness polls `/api/proactive` every 90 s; a 5-minute cooldown and a "SKIP" path keep silence a first-class answer.
+The **conductor** (`conductorContext`) injects the same brief into every lane — current time, long-term facts, the last 10 shared turns — so whichever model answers, the user hears one person. Turns are recorded back into `store.conversation`. The persona (`lib/prompts.ts`) explicitly forbids mentioning lanes or models: Nyra is one person on a call with full access. Proactive initiative: `POST /api/proactive` surveys state and composes a nudge or SKIP — no cooldown, real time; the composer itself decides when silence is better. Typed text reaches the free lanes through `POST /api/agent` even with no Live session (the harness text input falls back to it automatically).
 
 **Media-source abstraction — swap hardware, not the brain:** `lib/sources.ts` defines the `MediaSource` interface (start / captureFrame / captureBurst / setMuted / attachVideo / stop) with two implementations:
 
