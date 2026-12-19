@@ -79,14 +79,47 @@ function qs(params: Record<string, string | number | boolean | undefined>): stri
     .join("&");
 }
 
+export class TaRateLimitError extends Error {
+  constructor(public retryAfterSeconds: number) {
+    super(`API rate limit exceeded (retry after ~${retryAfterSeconds}s)`);
+  }
+}
+
 async function taGet(opts: TransitOpts, path: string, params: Record<string, string | number | boolean | undefined>): Promise<unknown> {
   const url = `${opts.base.replace(/\/+$/, "")}${path}?${qs(params)}`;
   const res = await fetch(url, { headers: { apiKey: opts.key, Accept: "application/json" } });
   if (!res.ok) {
     const text = (await res.text().catch(() => "")).slice(0, 300);
+    if (res.status === 429) {
+      const retry = Number(res.headers.get("retry-after") ?? 0) || 60;
+      throw new TaRateLimitError(retry);
+    }
     throw new Error(`HTTP ${res.status} ${text}`);
   }
   return (await res.json()) as unknown;
+}
+
+// --- 429 circuit breaker + short-TTL result cache ---------------------------
+// The TransitApp free tier rate-limits aggressively (the user hit HTTP 429).
+// A cooldown stops us hammering a limited key on every call (Google answers
+// meanwhile), and the cache keeps repeated "same journey" asks free.
+let transitAppCooldownUntil = 0;
+const transitCache = new Map<string, { ts: number; answer: string }>();
+const TRANSIT_CACHE_TTL_MS = 120_000;
+const TRANSIT_COOLDOWN_MS = 60_000;
+
+export function resetTransitStateForTests(): void {
+  transitAppCooldownUntil = 0;
+  transitCache.clear();
+}
+
+function cacheKey(query: string, origin?: GeoPoint | null): string {
+  const o = origin ? `${origin.lat.toFixed(2)},${origin.lng.toFixed(2)}` : "-";
+  return `${query.trim().toLowerCase()}|${o}`;
+}
+
+export function transitAppCoolingDown(now = Date.now()): boolean {
+  return now < transitAppCooldownUntil;
 }
 
 /**
@@ -221,10 +254,13 @@ async function transitAppPlan(opts: TransitOpts, from: string, to: string, notes
   const fromCoords = opts.origin ?? (await geocodeText(from, opts.mapsKey));
   const [fromStop, toStop] = await Promise.all([
     searchStops(opts, from, fromCoords).catch((err) => {
+      // A rate limit must trip the breaker, not be swallowed as a search miss.
+      if (err instanceof TaRateLimitError) throw err;
       notes.push(`from stop search failed: ${err instanceof Error ? err.message : String(err)}`);
       return [] as TaStop[];
     }),
     searchStops(opts, to, await geocodeText(to, opts.mapsKey)).catch((err) => {
+      if (err instanceof TaRateLimitError) throw err;
       notes.push(`to stop search failed: ${err instanceof Error ? err.message : String(err)}`);
       return [] as TaStop[];
     }),
@@ -293,12 +329,14 @@ interface RoutesApiResponse {
     legs?: {
       departureTime?: string;
       arrivalTime?: string;
-      transitDetails?: {
-        stopDetails?: { departureStop?: { name?: string }; arrivalStop?: { name?: string } };
-        headsign?: string;
-        stopCount?: number;
-        transitLine?: { name?: string; nameShort?: string; vehicle?: { type?: string } };
-      };
+      steps?: {
+        transitDetails?: {
+          stopDetails?: { departureStop?: { name?: string }; arrivalStop?: { name?: string } };
+          headsign?: string;
+          stopCount?: number;
+          transitLine?: { name?: string; nameShort?: string; vehicle?: { type?: string } };
+        };
+      }[];
     }[];
   }[];
 }
@@ -314,7 +352,7 @@ export async function routesApiTransit(
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": mapsKey,
-        "X-Goog-FieldMask": "routes.legs.departureTime,routes.legs.arrivalTime,routes.legs.transitDetails",
+        "X-Goog-FieldMask": "routes.legs.departureTime,routes.legs.arrivalTime,routes.legs.steps.transitDetails",
       },
       body: JSON.stringify({
         origin: buildWaypoint(origin),
@@ -326,11 +364,11 @@ export async function routesApiTransit(
     });
     const json = (await res.json().catch(() => ({}))) as RoutesApiResponse & { error?: { message?: string } };
     const leg = json.routes?.[0]?.legs?.[0];
-    if (!res.ok || !leg?.transitDetails) {
+    const td = leg?.steps?.find((st) => st.transitDetails)?.transitDetails;
+    if (!res.ok || !td) {
       const msg = json.error?.message ?? `HTTP ${res.status}`;
       return { answer: null, note: `Routes API (new): ${msg.slice(0, 240)}` };
     }
-    const td = leg.transitDetails;
     const line = td.transitLine?.nameShort ?? td.transitLine?.name ?? "transit";
     const depIn = leg.departureTime ? Math.max(0, Math.round((new Date(leg.departureTime).getTime() - Date.now()) / 60000)) : null;
     const parts = [
@@ -351,9 +389,33 @@ export async function routesApiTransit(
  * Returns null when TransitApp cannot answer (caller falls back / reports).
  */
 export async function transitAppAnswer(query: string, opts: TransitOpts, notes: string[]): Promise<string | null> {
-  const { from, to } = parseTransitQuery(query);
-  if (from && to && from.toLowerCase() !== to.toLowerCase()) {
-    return transitAppPlan(opts, from, to, notes);
+  // Same journey within 2 minutes? Serve from cache without spending quota.
+  const key = cacheKey(query, opts.origin);
+  const hit = transitCache.get(key);
+  if (hit && Date.now() - hit.ts < TRANSIT_CACHE_TTL_MS) {
+    notes.push("cached from a recent identical ask");
+    return hit.answer;
   }
-  return transitAppDepartures(opts, to, notes);
+  // 429 cooldown: Google answers meanwhile; TransitApp is not hammered again.
+  if (transitAppCoolingDown()) {
+    notes.push(`TransitApp rate-limited — cooling down, retry in ~${Math.max(1, Math.ceil((transitAppCooldownUntil - Date.now()) / 1000))}s`);
+    return null;
+  }
+  const { from, to } = parseTransitQuery(query);
+  let answer: string | null;
+  try {
+    answer = (from && to && from.toLowerCase() !== to.toLowerCase())
+      ? await transitAppPlan(opts, from, to, notes)
+      : await transitAppDepartures(opts, to, notes);
+  } catch (err) {
+    if (err instanceof TaRateLimitError) {
+      const waitS = Math.max(err.retryAfterSeconds, TRANSIT_COOLDOWN_MS / 1000);
+      transitAppCooldownUntil = Date.now() + waitS * 1000;
+      notes.push(`TransitApp 429 — standing down for ${Math.round(waitS)}s`);
+      return null;
+    }
+    throw err;
+  }
+  if (answer) transitCache.set(key, { ts: Date.now(), answer });
+  return answer;
 }

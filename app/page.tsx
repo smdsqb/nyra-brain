@@ -265,11 +265,13 @@ export default function HarnessPage() {
       await live.connect();
       setSessionStart(Date.now());
 
-      // 3) FULL-TIME video feed: 4 fps continuously for the whole session
-      // (250 ms — a wave or thumbs-up can never fall between frames), at HIGH
-      // media resolution, frames downscaled to 1280 px for upload (HIGH input
-      // benefit comes from 720p+; 1280 covers it with half the bandwidth).
+      // 3) FULL-TIME video feed, env-tuned (NEXT_PUBLIC_VISION_FPS,
+      // NEXT_PUBLIC_VISION_RESOLUTION). Default 1 fps fits the free tier's
+      // 65K TPM budget together with proactiveVideo; with billing on set
+      // NEXT_PUBLIC_VISION_FPS=4 for the max configuration. Frames downscale
+      // to 1280 px for upload; look_around bursts stay full-resolution.
       let framesSent = 0;
+      const visionFps = Math.max(1, Number(process.env.NEXT_PUBLIC_VISION_FPS ?? 1));
       fpsTimerRef.current = setInterval(() => {
         const src = sourceRef.current;
         const f = src?.captureFrame(1280);
@@ -277,21 +279,13 @@ export default function HarnessPage() {
           liveRef.current?.sendImage(f);
           framesSent += 1;
         }
-      }, 250);
+      }, Math.round(1000 / visionFps));
       // Vision heartbeat: proof in the tool log that frames really flow.
       visionHeartbeatRef.current = setInterval(() => {
-        if (framesSent > 0) logRow("vision", "feed_health", `${framesSent} frames streamed to the live session in the last 30 s (4 fps, HIGH res)`);
+        if (framesSent > 0) logRow("vision", "feed_health", `${framesSent} frames streamed to the live session in the last 30 s (${visionFps} fps, proactive eyes on)`);
         else logRow("vision", "feed_health", "warning: NO frames captured in the last 30 s — camera blocked or tab hidden?", undefined);
         framesSent = 0;
       }, 30_000);
-      // Eyes-online cue: she reacts to what she sees right away, unprompted —
-      // proof of vision and a natural greeting in one.
-      setTimeout(() => {
-        liveRef.current?.sendDirective(
-          "Your eyes just came online: the camera is live and you can see the user right now. Look at them and greet them naturally, reacting to what you actually see (say honestly if the frame is dark or you cannot make anything out yet).",
-        );
-        logRow("vision", "eyes_online", "camera feed is flowing — Nyra was cued to react to what she sees");
-      }, 1500);
 
       // 4) SOS cancel-window ticker
       sosTimerRef.current = setInterval(() => setSosWindow(Boolean(sosRef.current?.cancelOpen())), 1000);
@@ -526,7 +520,7 @@ export default function HarnessPage() {
             <div className="body">
               <div className="video-wrap">
                 <video ref={videoRef} playsInline muted autoPlay />
-                <span className="video-tag">full-time 4 fps video → live session</span>
+                <span className="video-tag">full-time video → live session (proactive eyes)</span>
               </div>
               <div className="btnrow" style={{ marginTop: 8 }}>
                 <button onClick={captureOne}>Capture frame</button>

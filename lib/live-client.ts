@@ -40,6 +40,11 @@ export interface LiveHandlers {
 
 const IMMEDIATE_SPEAK_TOOLS = new Set(["sos_fall"]);
 
+function visionMediaResolution(): MediaResolution {
+  const name = (process.env.NEXT_PUBLIC_VISION_RESOLUTION ?? "MEDIA_RESOLUTION_MEDIUM") as keyof typeof MediaResolution;
+  return MediaResolution[name] ?? MediaResolution.MEDIA_RESOLUTION_MEDIUM;
+}
+
 export class NyraLive {
   private session: Session | null = null;
   private player = new PCMPlayer();
@@ -64,9 +69,15 @@ export class NyraLive {
     return {
       responseModalities: [Modality.AUDIO],
       systemInstruction: NYRA_SYSTEM_INSTRUCTION,
-      // Video understanding quality: HIGH — the user pays for max capability;
-      // gestures (wave/smile/thumbs-up) must be unmistakable.
-      mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+      // Video understanding quality: env-driven. Free tier sustains 1 fps
+      // MEDIUM (~34K of the 65K TPM budget); with billing on, set
+      // NEXT_PUBLIC_VISION_RESOLUTION=MEDIA_RESOLUTION_HIGH and 4 fps.
+      mediaResolution: visionMediaResolution(),
+      // NATIVE proactivity: she may speak up on her own about what she SEES
+      // (a wave, a thumbs-up) and may stay silent when nothing is needed —
+      // no scripted cues, the model itself decides. If the backend rejects
+      // the config, connect() retries once without it.
+      proactivity: { proactiveAudio: true, proactiveVideo: true },
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
       inputAudioTranscription: {},
       outputAudioTranscription: {},
@@ -94,33 +105,44 @@ export class NyraLive {
         apiKey: token.token,
         httpOptions: { apiVersion: SESSION_API_VERSION },
       });
-      const cfg: LiveConnectConfig = this.baseConfig(this.resumptionHandle);
-      this.session = await ai.live.connect({
-        model: token.model,
-        config: cfg,
-        callbacks: {
-          onopen: () => {
-            this.reconnectAttempts = 0;
-            this.handlers.onConnState("connected");
-            this.handlers.onLog("system", `live session open (model ${token.model})`);
-          },
-          onmessage: (msg: LiveServerMessage) => this.handleMessage(msg),
-          onerror: (e: ErrorEvent) => {
-            this.handlers.onLog("system", `live error: ${e.message}`);
-          },
-          onclose: (e: CloseEvent) => {
-            if (this.closedByUs) return;
-            this.handlers.onConnState("reconnecting", `closed (${e.code})`);
-            this.handlers.onLog("system", `live session closed (code ${e.code}) — reconnecting`);
-            void this.scheduleReconnect();
-          },
-        },
-      });
+      let cfg: LiveConnectConfig = this.baseConfig(this.resumptionHandle);
+      let session: Session;
+      try {
+        session = await ai.live.connect({ model: token.model, config: cfg, callbacks: this.callbacks(token) });
+      } catch (err) {
+        // proactivity (or another newer field) may be rejected by the model or
+        // API version — fall back to the conservative config rather than dying.
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!cfg.proactivity) throw err;
+        this.handlers.onLog("system", `connect with proactivity rejected (${msg}) — retrying without it`);
+        cfg = { ...cfg, proactivity: undefined };
+        session = await ai.live.connect({ model: token.model, config: cfg, callbacks: this.callbacks(token) });
+      }
+      this.session = session;
+      this.reconnectAttempts = 0;
+      this.handlers.onConnState("connected");
+      this.handlers.onLog("system", `live session open (model ${token.model}${cfg.proactivity ? ", proactive eyes on" : ""})`);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.handlers.onConnState("error", message);
       this.handlers.onLog("system", `connect failed: ${message}`);
     }
+  }
+
+  /** Wire callbacks for a session; kept separate so the connect fallback can retry. */
+  private callbacks(token: SessionInfo) {
+    return {
+      onmessage: (msg: LiveServerMessage) => this.handleMessage(msg),
+      onerror: (e: ErrorEvent) => {
+        this.handlers.onLog("system", `live error: ${e.message}`);
+      },
+      onclose: (e: CloseEvent) => {
+        if (this.closedByUs) return;
+        this.handlers.onConnState("reconnecting", `closed (${e.code})`);
+        this.handlers.onLog("system", `live session closed (code ${e.code}) — reconnecting`);
+        void this.scheduleReconnect();
+      },
+    };
   }
 
   private async scheduleReconnect(): Promise<void> {

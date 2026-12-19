@@ -40,7 +40,9 @@ export async function GET(): Promise<NextResponse> {
           config: {
             responseModalities: [Modality.AUDIO],
             systemInstruction: NYRA_SYSTEM_INSTRUCTION,
-            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            mediaResolution: ["MEDIA_RESOLUTION_LOW", "MEDIA_RESOLUTION_MEDIUM", "MEDIA_RESOLUTION_HIGH"].includes(process.env.NEXT_PUBLIC_VISION_RESOLUTION ?? "")
+              ? (process.env.NEXT_PUBLIC_VISION_RESOLUTION as MediaResolution)
+              : MediaResolution.MEDIA_RESOLUTION_MEDIUM,
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
