@@ -1,0 +1,120 @@
+/* Nyra Brain test harness — deliberately unstyled utility console. Plain CSS only. */
+* { box-sizing: border-box; }
+
+:root {
+  --bg: #0b0c0e;
+  --panel: #14161a;
+  --line: #2a2e35;
+  --text: #d7dae0;
+  --dim: #8b919c;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --accent: #7dd3fc;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+}
+
+.page { max-width: 1280px; margin: 0 auto; padding: 12px; }
+
+h1 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.subtitle { color: var(--dim); margin: 0 0 12px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.chip {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 8px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.chip b { color: var(--text); font-weight: 600; }
+.chip.ok { color: var(--ok); border-color: var(--ok); }
+.chip.warn { color: var(--warn); border-color: var(--warn); }
+.chip.bad { color: var(--bad); border-color: var(--bad); }
+
+.grid { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(340px, 7fr); gap: 12px; align-items: start; }
+@media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+
+.panel { border: 1px solid var(--line); background: var(--panel); border-radius: 4px; margin-bottom: 12px; }
+.panel h2 {
+  margin: 0;
+  padding: 6px 10px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  border-bottom: 1px solid var(--line);
+}
+.panel .body { padding: 10px; }
+
+video { width: 100%; max-width: 100%; height: auto; display: block; background: #000; border: 1px solid var(--line); }
+.video-wrap { position: relative; }
+.video-tag {
+  position: absolute; top: 6px; left: 6px;
+  background: rgba(0,0,0,0.7); color: var(--accent);
+  padding: 2px 6px; font-size: 11px; border-radius: 3px;
+}
+
+.meter { height: 10px; border: 1px solid var(--line); background: #0e0f12; margin-top: 8px; }
+.meter > div { height: 100%; background: var(--accent); width: 0%; transition: width 80ms linear; }
+
+button {
+  font: inherit;
+  background: #1d2027;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+button.primary { border-color: var(--accent); color: var(--accent); }
+button.danger { border-color: var(--bad); color: var(--bad); }
+button.warnbtn { border-color: var(--warn); color: var(--warn); }
+.btnrow { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.transcript { max-height: 220px; overflow-y: auto; }
+.t-row { margin-bottom: 6px; }
+.t-role { color: var(--dim); font-size: 11px; }
+.t-user .t-role { color: var(--accent); }
+.t-nyra .t-role { color: var(--ok); }
+.t-text { white-space: pre-wrap; word-break: break-word; }
+
+.toollog { max-height: 300px; overflow-y: auto; font-size: 12px; }
+.log-row { padding: 2px 0; border-bottom: 1px dotted #1f2329; word-break: break-word; }
+.log-ts { color: var(--dim); }
+.log-src { color: var(--accent); }
+.log-src.warn { color: var(--warn); }
+.log-src.bad { color: var(--bad); }
+
+.alerts { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+.alert { border: 1px solid var(--line); border-left: 4px solid var(--ok); border-radius: 3px; padding: 8px; background: #101216; }
+.alert.warning { border-left-color: var(--warn); }
+.alert.critical { border-left-color: var(--bad); }
+.alert .a-title { font-weight: 600; }
+.alert .a-meta { color: var(--dim); font-size: 11px; margin-top: 4px; }
+.alert .a-fanout { margin-top: 6px; font-size: 11px; color: var(--dim); }
+
+input[type="text"] {
+  font: inherit;
+  background: #0e0f12;
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: 5px 8px;
+  border-radius: 3px;
+  flex: 1;
+  min-width: 120px;
+}
+input[type="text"]:focus { outline: 1px solid var(--accent); }
+
+.note { color: var(--dim); font-size: 11px; margin-top: 6px; }
+.err { color: var(--bad); font-size: 12px; margin: 6px 0; white-space: pre-wrap; }

@@ -1,0 +1,109 @@
+/**
+ * Shared types for the whole Nyra brain. Strict; no `any` anywhere.
+ * These types are the contract between the test harness UI, the API routes,
+ * the verification state machine, and (later) the ESP32 glasses.
+ */
+
+// ---------- Schedule / medication ----------
+
+export type DoseTime = "morning" | "evening";
+
+export interface ScheduleItem {
+  id: string;
+  /** Generic (chemical) name, lowercase-normalized at input, e.g. "metformin". */
+  drugGeneric: string;
+  /** Brand aliases, e.g. ["Glycomet", "Glucophage"]. */
+  brandAliases: string[];
+  strengthMg: number;
+  /** tablet / capsule / syrup ... */
+  form: string;
+  times: DoseTime[];
+  /** ISO date (YYYY-MM-DD). After this date the course is over. */
+  courseEndDate: string;
+}
+
+// ---------- Vision / label parsing ----------
+
+export interface LabelParse {
+  /** Name as printed on the label (may be a brand). */
+  drug_name: string;
+  /** Strength text as printed, e.g. "500 mg" or "0.5 g". */
+  strength_text: string;
+  /** YYYY-MM-DD or null if not readable. */
+  expiry_date: string | null;
+  /** More than one medicine bottle in frame. */
+  multiple_bottles: boolean;
+  /** Any bottle visible at all. */
+  bottle_visible: boolean;
+  /** "good" | "blurry" | "dark" */
+  image_quality: "good" | "blurry" | "dark";
+}
+
+// ---------- Contacts ----------
+
+export interface Contact {
+  id: string;
+  name: string;
+  relation: string;
+  /** E.164 or null when no number is on file (delivery is then simulated only). */
+  phone: string | null;
+}
+
+// ---------- Events / notifications ----------
+
+export type Severity = "info" | "warning" | "critical";
+
+export type NotificationType =
+  | "dose_taken"
+  | "dose_skipped"
+  | "medication_warning"
+  | "fall_alert"
+  | "fall_cancelled"
+  | "low_battery"
+  | "leave_area"
+  | "call_placed"
+  | "dose_check_started"
+  | "verification_aborted"
+  | "info";
+
+export interface EventEntry {
+  id: string;
+  ts: string;
+  /** Which subsystem produced this entry. */
+  source: "tool" | "api" | "system" | "transcript" | "language" | "verification" | "sos" | "twilio" | "maps" | "transit";
+  type: string;
+  message: string;
+  severity: Severity;
+  data?: Record<string, unknown>;
+}
+
+export interface AlertCard {
+  id: string;
+  ts: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  severity: Severity;
+  simulated: boolean;
+  /** Per-contact fan-out results (SOS / family notifications). */
+  fanout?: FanoutResult[];
+}
+
+export interface FanoutResult {
+  contact: string;
+  channel: "sms" | "voice";
+  simulated: boolean;
+  ok: boolean;
+  detail: string;
+}
+
+// ---------- Verification (see lib/verification.ts for the machine) ----------
+
+export type {
+  VerificationStateName,
+  VerificationEvent,
+  VerificationEffect,
+  VerificationSession,
+  VerificationContext,
+  MatchResult,
+} from "./verification";
