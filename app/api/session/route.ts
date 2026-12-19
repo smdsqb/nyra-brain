@@ -6,7 +6,7 @@
  * are LOCKED into the token via liveConnectConstraints.
  */
 
-import { GoogleGenAI, Modality, Type } from "@google/genai";
+import { GoogleGenAI, MediaResolution, Modality, Type } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
 import { LIVE_MODEL, NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "@/lib/prompts";
@@ -40,6 +40,7 @@ export async function GET(): Promise<NextResponse> {
           config: {
             responseModalities: [Modality.AUDIO],
             systemInstruction: NYRA_SYSTEM_INSTRUCTION,
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
             inputAudioTranscription: {},
             outputAudioTranscription: {},

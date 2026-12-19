@@ -8,7 +8,7 @@
  * transparent reconnection across session limits via session resumption.
  */
 
-import { GoogleGenAI, Modality, Type, FunctionResponseScheduling, type Session, type LiveServerMessage, type LiveConnectConfig } from "@google/genai";
+import { GoogleGenAI, MediaResolution, Modality, Type, FunctionResponseScheduling, type Session, type LiveServerMessage, type LiveConnectConfig } from "@google/genai";
 import { LIVE_MODEL, SESSION_API_VERSION, NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "./prompts";
 import { PCMPlayer } from "./playback";
 
@@ -64,6 +64,9 @@ export class NyraLive {
     return {
       responseModalities: [Modality.AUDIO],
       systemInstruction: NYRA_SYSTEM_INSTRUCTION,
+      // Video understanding quality: MEDIUM so gestures/waves/thumbs-ups are
+      // reliably visible in the streamed frames (LOW misses fine motion).
+      mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
       inputAudioTranscription: {},
       outputAudioTranscription: {},

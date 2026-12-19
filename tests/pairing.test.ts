@@ -80,3 +80,75 @@ describe("transit query parser", () => {
     assert.equal(b.to, "airport");
   });
 });
+
+import { formatDepartures, formatPlan } from "../lib/transit";
+
+describe("TransitApp v4 formatters", () => {
+  const NOW = 1_766_130_000_000; // fixed epoch ms
+  const sec = (ms: number) => Math.round(ms / 1000);
+
+  it("formats live departures relative to now, marking live items", () => {
+    const out = formatDepartures(
+      "Caldecott MRT",
+      [
+        {
+          route_short_name: "CC17",
+          route_mode_name: "MRT",
+          itineraries: [
+            {
+              headsign: "HarbourFront",
+              schedule_items: [
+                { departure_time: sec(NOW + 4 * 60_000), is_real_time: true, is_cancelled: false },
+                { departure_time: sec(NOW + 12 * 60_000), is_real_time: false, is_cancelled: true },
+              ],
+            },
+          ],
+        },
+        {
+          route_short_name: "105",
+          route_mode_name: "Bus",
+          itineraries: [{ headsign: "City Hall", schedule_items: [{ scheduled_departure_time: sec(NOW + 9 * 60_000), is_cancelled: false }] }],
+        },
+      ],
+      NOW,
+    );
+    assert.match(out, /Caldecott MRT/);
+    assert.match(out, /MRT CC17 to HarbourFront: in 4 min \(live\)/);
+    assert.match(out, /Bus 105 to City Hall: in 9 min \(scheduled\)/);
+    assert.ok(!out.includes("NaN"));
+  });
+
+  it("formats a journey plan with transit legs and transfers", () => {
+    const out = formatPlan(
+      {
+        start_time: sec(NOW + 3 * 60_000),
+        end_time: sec(NOW + 28 * 60_000),
+        legs: [
+          { leg_mode: "walk", duration: 120 },
+          {
+            leg_mode: "transit",
+            start_time: sec(NOW + 3 * 60_000),
+            end_time: sec(NOW + 20 * 60_000),
+            duration: 17 * 60,
+            departures: [{ departure_time: sec(NOW + 3 * 60_000), is_real_time: true }],
+            routes: [{ route_short_name: "CC17", route_mode_name: "MRT", itineraries: [{ headsign: "HarbourFront" }] }],
+          },
+          {
+            leg_mode: "transit",
+            start_time: sec(NOW + 23 * 60_000),
+            end_time: sec(NOW + 27 * 60_000),
+            duration: 4 * 60,
+            departures: [],
+            routes: [{ route_short_name: "105", route_mode_name: "Bus" }],
+          },
+        ],
+      },
+      NOW,
+    );
+    assert.match(out, /Leaves in about 3 min/);
+    assert.match(out, /25 min door to door/);
+    assert.match(out, /MRT CC17 towards HarbourFront/);
+    assert.match(out, /1 transfer/);
+    assert.ok(!out.includes("NaN"));
+  });
+});

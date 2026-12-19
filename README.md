@@ -67,7 +67,7 @@ BASE=http://localhost:3000 ./scripts/smoke.sh   # HTTP smoke of every endpoint (
 | `GEMINI_LIVE_MODEL` | no | Live model id. Default `gemini-live-1` (production native-audio model per docs, Dec 2026). | default |
 | `GEMINI_VISION_MODEL` | no | Text/vision model for `/api/parse-label`. Default `gemini-flash-latest`. | default |
 | `MAPS_API_KEY` | no | Google Maps Platform: directions **with live traffic**. | OpenStreetMap fallback (Nominatim geocoding + OSRM routing) — real routes, **no traffic data** (stated honestly). |
-| `TRANSIT_API_KEY` | no | Bus/train real-time (used together with `TRANSIT_API_URL`, a generic REST feed). | Nyra **says clearly that live timing is unavailable** and answers only from general schedule knowledge. Never invents timings. |
+| `TRANSIT_API_KEY` | no | Bus/train real-time via **TransitApp v4** (`apiKey` header; `TRANSIT_API_URL` overrides the base, default `https://external.transitapp.com`). | Nyra **says clearly that live timing is unavailable** and answers only from general schedule knowledge. Never invents timings. |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | no | Real SMS + voice calls to family contacts. | Simulated alert cards + webhook-style log entries, marked `[SIMULATED]`. |
 
 The app runs with **only `GEMINI_API_KEY` set**; every optional integration degrades to a working simulated mode with on-screen evidence.
@@ -117,7 +117,7 @@ Language per turn is verified via the tool event log: each user turn is script-s
 | 1 | Read-aloud (labels, bills, currency) | **Built** (needs key to run) | Model calls `read_aloud` → harness bursts 3 frames into the session → model reads text verbatim; blurry/dark → asks to hold steady, retries once. |
 | 2 | Medication verification (headline) | **Built + unit-tested 10/10** | Pure state machine `lib/verification.ts`; burst capture → `/api/parse-label` (structured JSON) → fuzzy match (brand/generic aliases, numeric strength, expiry vs today, dose window, duplicate) → CONFIRM (haptic + family notified) / WARN_AND_STOP / NEED_BETTER_PHOTO. |
 | 3 | Fall detection + SOS | **Built** | Voice keyword ("help me" / "I fell" → model calls `sos_fall`) + *Simulate fall* button. 2 photos, browser geolocation, fan-out to 3 contacts (Twilio SMS+voice when keyed, else simulated cards), spoken reassurance, 60 s "I'm okay" cancel window (cancel tested). |
-| 4 | Directions / traffic / transit | **Built** | `get_directions` → Google (traffic) or OSM/OSRM fallback (real route verified in smoke test); `get_transit` → live feed when keyed, otherwise explicitly says live timing is unavailable. |
+| 4 | Directions / traffic / transit | **Built** | `get_directions` → Google (traffic) or OSM/OSRM fallback (real route verified in smoke test); `get_transit` → TransitApp v4 real-time departures/journeys when keyed (Routes API new as fallback), otherwise explicitly says live timing is unavailable with the exact reason in the tool log. |
 | 5 | Multilingual | **Built** (needs key for voice) | Persona-locked auto language mirroring + per-turn script detection logged in the tool event log. |
 | 6 | Calls to contacts | **Built** | "call Maya" → announced **before** dialing ("Calling Maya now") → Twilio call or simulated card. Unknown contact → ask once → offer the list. Never dials silently. |
 | 7 | Family notifications | **Built + smoke-tested** | `/api/notify` + alert cards for dose taken/skipped, medication warning, fall alert/cancel, low battery, leave-area, calls — all persisted to `/api/events` with timestamp + severity. |
@@ -158,7 +158,7 @@ Everything the glasses will call is already HTTP-shaped:
 | `/api/verification` | GET / POST | Verification state machine: GET state; POST `{action: start \| bottle_shown \| frames_captured \| label_parsed \| parse_failed \| user_confirmed \| cancel \| reset}` → returns `{session, effects[], match?}`. |
 | `/api/parse-label` | POST | `{frames: [base64JPEG ≤3]}` → strict label JSON. |
 | `/api/directions` | POST | `{destination, origin?: {lat,lng}}` → steps + traffic availability. |
-| `/api/transit` | POST | `{query, origin?: {lat,lng}}` → `{live: boolean, ...}` — TRANSIT_API_KEY feed primary, Google Maps transit (`mode=transit&departure_time=now`) as automatic fallback, honest `live:false` otherwise. |
+| `/api/transit` | POST | `{query, origin?: {lat,lng}}` → `{live: boolean, note?: string}` — **TransitApp v4 primary** (stop search → live departures; journey `plan` for 'from X to Y'; `apiKey` header), Google **Routes API (new)** transit as fallback, honest `live:false` with a `note` spelling out exactly what was tried otherwise. |
 | `/api/memory` | GET / POST | Session memory. |
 | `/api/agent` | POST | **Mega-mind free lanes**: `{text, origin?}` → router picks the agent lane (function-calling loop: directions/transit/notify/memory + Google Search grounding) or the fast lane (direct answer) → `{lane, model, reply, toolsUsed}`. |
 | `/api/stt` | POST | `{audio (base64), mimeType}` → `{text}` — server speech-to-text (browser-independent fallback for talk mode). |
@@ -203,7 +203,7 @@ The Live API enforces per-session limits (~15 min audio-only, ~2 min with video 
 - **In-memory store** (`lib/store.ts`): schedule/contacts/events/memory/conversation live per serverless instance (globalThis). Perfect for the test harness; production needs a durable store behind the same REST shapes.
 - **Contacts are seeded demo config** (Maya / Arjun / Priya, no numbers on file) → fan-out is simulated until real numbers are POSTed and a notify provider is configured (Twilio / Telnyx / Telegram — priority in `lib/channels.ts`).
 - **OSM fallback** uses public Nominatim/OSRM demo servers (rate-limited, no SLA, no traffic data). Add `MAPS_API_KEY` for Google quality + traffic.
-- **Transit**: the generic `TRANSIT_API_URL` pass-through expects a REST feed that already returns shaped JSON; GTFS-RT protobuf parsing is out of scope for the harness.
+- **Transit**: TransitApp v4 client (search_stops / stop_departures / plan, all real-time); queries like "when is the next bus from A to B" get a full journey plan, plain "when is my bus" gets live stop departures. Every failure is logged with the exact reason (HTTP status, Google error, missing config).
 - **Latency & 10-minute soak** were not measurable in the build sandbox (no Gemini key); the instruments are built and the paths are unit/smoke tested.
 - `gemini-live-1` model id is current per docs (Dec 2026); override with `GEMINI_LIVE_MODEL` if it moves.
 

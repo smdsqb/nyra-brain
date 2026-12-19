@@ -74,6 +74,7 @@ export default function HarnessPage() {
   const sourceRef = useRef<MediaSource | null>(null);
   const liveRef = useRef<NyraLive | null>(null);
   const fpsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const visionHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sosTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
@@ -210,6 +211,10 @@ export default function HarnessPage() {
       clearInterval(fpsTimerRef.current);
       fpsTimerRef.current = null;
     }
+    if (visionHeartbeatRef.current) {
+      clearInterval(visionHeartbeatRef.current);
+      visionHeartbeatRef.current = null;
+    }
     if (sosTimerRef.current) {
       clearInterval(sosTimerRef.current);
       sosTimerRef.current = null;
@@ -260,14 +265,24 @@ export default function HarnessPage() {
       await live.connect();
       setSessionStart(Date.now());
 
-      // 3) FULL-TIME video feed: 1 fps continuously for the whole session.
-      // Nyra's eyes are always on — she glances whenever she wants, and can
-      // call look_around for a sharp burst whenever she decides to.
+      // 3) FULL-TIME video feed: 2 fps continuously for the whole session.
+      // Nyra's eyes are always on — she glances whenever she wants, reacts to
+      // what she sees unprompted, and can call look_around for a sharp burst.
+      let framesSent = 0;
       fpsTimerRef.current = setInterval(() => {
         const src = sourceRef.current;
         const f = src?.captureFrame();
-        if (f) liveRef.current?.sendImage(f);
-      }, 1000);
+        if (f) {
+          liveRef.current?.sendImage(f);
+          framesSent += 1;
+        }
+      }, 500);
+      // Vision heartbeat: proof in the tool log that frames really flow.
+      visionHeartbeatRef.current = setInterval(() => {
+        if (framesSent > 0) logRow("vision", "feed_health", `${framesSent} frames streamed to the live session in the last 30 s (2 fps, full-time)`);
+        else logRow("vision", "feed_health", "warning: NO frames captured in the last 30 s — camera blocked or tab hidden?", undefined);
+        framesSent = 0;
+      }, 30_000);
 
       // 4) SOS cancel-window ticker
       sosTimerRef.current = setInterval(() => setSosWindow(Boolean(sosRef.current?.cancelOpen())), 1000);
@@ -315,6 +330,7 @@ export default function HarnessPage() {
     return () => {
       window.removeEventListener("pagehide", onHide);
       if (fpsTimerRef.current) clearInterval(fpsTimerRef.current);
+      if (visionHeartbeatRef.current) clearInterval(visionHeartbeatRef.current);
       if (sosTimerRef.current) clearInterval(sosTimerRef.current);
       liveRef.current?.close();
       sourceRef.current?.stop();
@@ -501,7 +517,7 @@ export default function HarnessPage() {
             <div className="body">
               <div className="video-wrap">
                 <video ref={videoRef} playsInline muted autoPlay />
-                <span className="video-tag">full-time video → live session</span>
+                <span className="video-tag">full-time 2 fps video → live session</span>
               </div>
               <div className="btnrow" style={{ marginTop: 8 }}>
                 <button onClick={captureOne}>Capture frame</button>
