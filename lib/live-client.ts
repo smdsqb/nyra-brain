@@ -64,9 +64,9 @@ export class NyraLive {
     return {
       responseModalities: [Modality.AUDIO],
       systemInstruction: NYRA_SYSTEM_INSTRUCTION,
-      // Video understanding quality: MEDIUM so gestures/waves/thumbs-ups are
-      // reliably visible in the streamed frames (LOW misses fine motion).
-      mediaResolution: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
+      // Video understanding quality: HIGH — the user pays for max capability;
+      // gestures (wave/smile/thumbs-up) must be unmistakable.
+      mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
       inputAudioTranscription: {},
       outputAudioTranscription: {},

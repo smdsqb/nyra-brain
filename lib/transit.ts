@@ -89,19 +89,60 @@ async function taGet(opts: TransitOpts, path: string, params: Record<string, str
   return (await res.json()) as unknown;
 }
 
-/** Google Geocoding API: text -> coords. Separate API; may be disabled -> null. */
+/**
+ * Text -> coords, with a three-layer chain so resolution basically never dies:
+ *   1. Places API (New) searchText  — the modern Google geocoder (projects with
+ *      the new-generation APIs enabled may lack the legacy Geocoding API).
+ *   2. Legacy Geocoding API         — in case the project has it switched on.
+ *   3. OSM Nominatim                — keyless, always available safety net.
+ */
 export async function geocodeText(text: string, mapsKey?: string): Promise<GeoPoint | null> {
-  if (!mapsKey || !text) return null;
+  if (!text) return null;
+  if (mapsKey) {
+    // 1) Places API (New)
+    try {
+      const res = await fetch("https://places.googleapis.com/v3/places:searchText", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Goog-Api-Key": mapsKey, "X-Goog-FieldMask": "places.location,places.displayName" },
+        body: JSON.stringify({ textQuery: text, maxResultCount: 1 }),
+      });
+      const json = (await res.json()) as { places?: { location?: { latitude?: number; longitude?: number } }[] };
+      const loc = json.places?.[0]?.location;
+      if (typeof loc?.latitude === "number" && typeof loc?.longitude === "number") return { lat: loc.latitude, lng: loc.longitude };
+    } catch {
+      /* fall through to the next layer */
+    }
+    // 2) Legacy Geocoding API
+    try {
+      const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(text)}&key=${mapsKey}`;
+      const res = await fetch(url);
+      const json = (await res.json()) as { status?: string; results?: { geometry?: { location?: { lat?: number; lng?: number } } }[] };
+      const loc = json.status === "OK" ? json.results?.[0]?.geometry?.location : null;
+      if (loc && typeof loc.lat === "number" && typeof loc.lng === "number") return { lat: loc.lat, lng: loc.lng };
+    } catch {
+      /* fall through to Nominatim */
+    }
+  }
+  // 3) OSM Nominatim — keyless safety net (fair use: 1 req/s; queries are rare).
   try {
-    const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(text)}&key=${mapsKey}`;
-    const res = await fetch(url);
-    const json = (await res.json()) as { status?: string; results?: { geometry?: { location?: { lat?: number; lng?: number } } }[] };
-    const loc = json.status === "OK" ? json.results?.[0]?.geometry?.location : null;
-    if (loc && typeof loc.lat === "number" && typeof loc.lng === "number") return { lat: loc.lat, lng: loc.lng };
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(text)}&format=json&limit=1`;
+    const res = await fetch(url, { headers: { "User-Agent": "nyra-brain (assistant for elderly users)" } });
+    if (res.ok) {
+      const json = (await res.json()) as { lat?: string; lon?: string }[];
+      const hit = json[0];
+      if (hit?.lat && hit?.lon) return { lat: parseFloat(hit.lat), lng: parseFloat(hit.lon) };
+    }
   } catch {
-    /* fall through */
+    /* all layers failed */
   }
   return null;
+}
+
+/** Google Routes API waypoint: `address` is a SCALAR string in the schema, not an object. */
+export function buildWaypoint(w: { coords?: GeoPoint | null; text: string }): Record<string, unknown> {
+  return w.coords
+    ? { location: { latLng: { latitude: w.coords.lat, longitude: w.coords.lng } } }
+    : { address: w.text };
 }
 
 /** Search TransitApp stops by name near an anchor point. */
@@ -175,40 +216,41 @@ export function formatPlan(it: TaPlanItinerary, now = Date.now()): string {
 
 /** Journey "from X to Y": resolve ends as stops first (search), fall back to geocoded coords. */
 async function transitAppPlan(opts: TransitOpts, from: string, to: string, notes: string[]): Promise<string | null> {
-  const anchor = opts.origin ?? (await geocodeText(from, opts.mapsKey));
-  let fromStop: TaStop | null = null;
-  let toStop: TaStop | null = null;
-  try {
-    const stops = await searchStops(opts, from, anchor);
-    fromStop = stops[0] ?? null;
-    const toStops = await searchStops(opts, to, anchor);
-    toStop = toStops[0] ?? null;
-    if (fromStop) notes.push(`from-stop "${fromStop.stop_name}"`);
-    if (toStop) notes.push(`to-stop "${toStop.stop_name}"`);
-  } catch (err) {
-    notes.push(`stop search failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  // Geocode each end independently — an anchor from the origin is wrong for
+  // finding the destination's stops.
+  const fromCoords = opts.origin ?? (await geocodeText(from, opts.mapsKey));
+  const [fromStop, toStop] = await Promise.all([
+    searchStops(opts, from, fromCoords).catch((err) => {
+      notes.push(`from stop search failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [] as TaStop[];
+    }),
+    searchStops(opts, to, await geocodeText(to, opts.mapsKey)).catch((err) => {
+      notes.push(`to stop search failed: ${err instanceof Error ? err.message : String(err)}`);
+      return [] as TaStop[];
+    }),
+  ]);
+  if (fromStop[0]) notes.push(`from-stop "${fromStop[0].stop_name}"`);
+  if (toStop[0]) notes.push(`to-stop "${toStop[0].stop_name}"`);
 
   const params: Record<string, string | number | undefined> = {};
-  if (fromStop?.global_stop_id) params.from_global_stop_id = fromStop.global_stop_id;
+  if (fromStop[0]?.global_stop_id) params.from_global_stop_id = fromStop[0].global_stop_id;
   else {
-    const coords = opts.origin ?? (await geocodeText(from, opts.mapsKey));
-    if (!coords) {
+    if (!fromCoords) {
       notes.push(`cannot locate origin "${from}"`);
       return null;
     }
-    params.from_lat = coords.lat.toFixed(6);
-    params.from_lon = coords.lng.toFixed(6);
+    params.from_lat = fromCoords.lat.toFixed(6);
+    params.from_lon = fromCoords.lng.toFixed(6);
   }
-  if (toStop?.global_stop_id) params.to_global_stop_id = toStop.global_stop_id;
+  if (toStop[0]?.global_stop_id) params.to_global_stop_id = toStop[0].global_stop_id;
   else {
-    const coords = await geocodeText(to, opts.mapsKey);
-    if (!coords) {
+    const toCoords = await geocodeText(to, opts.mapsKey);
+    if (!toCoords) {
       notes.push(`cannot locate destination "${to}"`);
       return null;
     }
-    params.to_lat = coords.lat.toFixed(6);
-    params.to_lon = coords.lng.toFixed(6);
+    params.to_lat = toCoords.lat.toFixed(6);
+    params.to_lon = toCoords.lng.toFixed(6);
   }
 
   const json = (await taGet(opts, "/v4/public/plan", { ...params, should_update_realtime: true, num_result: 1 })) as { itineraries?: TaPlanItinerary[] };
@@ -266,10 +308,6 @@ export async function routesApiTransit(
   origin: { coords?: GeoPoint | null; text: string },
   destination: { coords?: GeoPoint | null; text: string },
 ): Promise<{ answer: string | null; note: string }> {
-  const waypoint = (w: { coords?: GeoPoint | null; text: string }) =>
-    w.coords
-      ? { location: { latLng: { latitude: w.coords.lat, longitude: w.coords.lng } } }
-      : { address: { addressLines: [w.text] } };
   try {
     const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
       method: "POST",
@@ -279,8 +317,8 @@ export async function routesApiTransit(
         "X-Goog-FieldMask": "routes.legs.departureTime,routes.legs.arrivalTime,routes.legs.transitDetails",
       },
       body: JSON.stringify({
-        origin: waypoint(origin),
-        destination: waypoint(destination),
+        origin: buildWaypoint(origin),
+        destination: buildWaypoint(destination),
         travelMode: "TRANSIT",
         departureTime: new Date().toISOString(),
         computeAlternativeRoutes: false,

@@ -265,24 +265,33 @@ export default function HarnessPage() {
       await live.connect();
       setSessionStart(Date.now());
 
-      // 3) FULL-TIME video feed: 2 fps continuously for the whole session.
-      // Nyra's eyes are always on — she glances whenever she wants, reacts to
-      // what she sees unprompted, and can call look_around for a sharp burst.
+      // 3) FULL-TIME video feed: 4 fps continuously for the whole session
+      // (250 ms — a wave or thumbs-up can never fall between frames), at HIGH
+      // media resolution, frames downscaled to 1280 px for upload (HIGH input
+      // benefit comes from 720p+; 1280 covers it with half the bandwidth).
       let framesSent = 0;
       fpsTimerRef.current = setInterval(() => {
         const src = sourceRef.current;
-        const f = src?.captureFrame();
+        const f = src?.captureFrame(1280);
         if (f) {
           liveRef.current?.sendImage(f);
           framesSent += 1;
         }
-      }, 500);
+      }, 250);
       // Vision heartbeat: proof in the tool log that frames really flow.
       visionHeartbeatRef.current = setInterval(() => {
-        if (framesSent > 0) logRow("vision", "feed_health", `${framesSent} frames streamed to the live session in the last 30 s (2 fps, full-time)`);
+        if (framesSent > 0) logRow("vision", "feed_health", `${framesSent} frames streamed to the live session in the last 30 s (4 fps, HIGH res)`);
         else logRow("vision", "feed_health", "warning: NO frames captured in the last 30 s — camera blocked or tab hidden?", undefined);
         framesSent = 0;
       }, 30_000);
+      // Eyes-online cue: she reacts to what she sees right away, unprompted —
+      // proof of vision and a natural greeting in one.
+      setTimeout(() => {
+        liveRef.current?.sendDirective(
+          "Your eyes just came online: the camera is live and you can see the user right now. Look at them and greet them naturally, reacting to what you actually see (say honestly if the frame is dark or you cannot make anything out yet).",
+        );
+        logRow("vision", "eyes_online", "camera feed is flowing — Nyra was cued to react to what she sees");
+      }, 1500);
 
       // 4) SOS cancel-window ticker
       sosTimerRef.current = setInterval(() => setSosWindow(Boolean(sosRef.current?.cancelOpen())), 1000);
@@ -517,7 +526,7 @@ export default function HarnessPage() {
             <div className="body">
               <div className="video-wrap">
                 <video ref={videoRef} playsInline muted autoPlay />
-                <span className="video-tag">full-time 2 fps video → live session</span>
+                <span className="video-tag">full-time 4 fps video → live session</span>
               </div>
               <div className="btnrow" style={{ marginTop: 8 }}>
                 <button onClick={captureOne}>Capture frame</button>

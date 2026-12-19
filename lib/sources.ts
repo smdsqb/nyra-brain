@@ -20,7 +20,7 @@ export interface MediaSource {
   /** Acquire camera + mic and start producing audio chunks. */
   start(callbacks: MediaSourceCallbacks): Promise<void>;
   /** One full-resolution frame (base64 JPEG) — e.g. for a verification burst. */
-  captureFrame(): string | null;
+  captureFrame(maxWidth?: number): string | null;
   /** Burst capture for label parsing / SOS evidence. */
   captureBurst(count: number, intervalMs?: number): Promise<string[]>;
   /** Mute the mic stream without releasing the track. */
@@ -81,17 +81,19 @@ export class LaptopSource implements MediaSource {
     this.running = true;
   }
 
-  captureFrame(): string | null {
+  /** Grab a JPEG frame. `maxWidth` downscales the stream feed (the burst stays full-res). */
+  captureFrame(maxWidth?: number): string | null {
     if (!this.videoEl || !this.videoTrack) return null;
     const w = this.videoEl.videoWidth;
     const h = this.videoEl.videoHeight;
     if (!w || !h) return null;
+    const scale = maxWidth && w > maxWidth ? maxWidth / w : 1;
     const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
     const cctx = canvas.getContext("2d");
     if (!cctx) return null;
-    cctx.drawImage(this.videoEl, 0, 0);
+    cctx.drawImage(this.videoEl, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL("image/jpeg", 0.8).split(",")[1] ?? null;
   }
 

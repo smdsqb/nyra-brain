@@ -152,3 +152,16 @@ describe("TransitApp v4 formatters", () => {
     assert.ok(!out.includes("NaN"));
   });
 });
+
+import { buildWaypoint } from "../lib/transit";
+
+describe("Routes API (new) waypoints", () => {
+  it("uses a SCALAR address string — the schema rejects an object there", () => {
+    const wp = buildWaypoint({ text: "Oxford railway station" });
+    assert.deepStrictEqual(wp, { address: "Oxford railway station" });
+  });
+  it("uses latlng when coords are known", () => {
+    const wp = buildWaypoint({ coords: { lat: 51.75, lng: -1.26 }, text: "Oxford" });
+    assert.deepStrictEqual(wp, { location: { latLng: { latitude: 51.75, longitude: -1.26 } } });
+  });
+});
