@@ -86,6 +86,12 @@ export function toolDeclarations(typeofType: typeof Type): Record<string, unknow
           parameters: { type: typeofType.OBJECT, properties: {} },
         },
         {
+          name: "identify_medicine",
+          description:
+            "The user shows ANY medicine (bottle, strip, box — any colour or language) and wants to know WHICH one it is, e.g. 'what is this tablet?', 'is this my morning one?'. Announce 'let me look at that' first. The harness photographs it, reads the label, and matches it against the schedule; follow the returned directive EXACTLY — especially never confirming a medicine when the strength does not match or the label is unreadable.",
+          parameters: { type: typeofType.OBJECT, properties: {} },
+        },
+        {
           name: "start_medication_verification",
           description:
             "Dose-time check: verify the user's medicine bottle against their schedule before they take a dose. The harness captures bottle photos, parses the label, and matches it against the schedule. Follow the harness [nyra-system] directives for what to say at each step. Never confirm a dose without this verification.",

@@ -392,69 +392,83 @@ export function parseTransitlandDepartures(json: TransitlandDeparturesResponse):
   }));
 }
 
-/**
- * Layer-3 stop departures via Transitland / HERE. The stop text is cleaned
- * and geocoded (Maps key, else Nominatim); returns null with a note when no
- * key is set or the lookup fails — the tool log shows exactly what happened.
- */
-export async function thirdPartyDepartures(
+/** Locate the stop an anchor should resolve to: geocode the cleaned text (Maps key, else Nominatim), device origin as fallback. */
+export async function resolveStopAnchor(
   query: string,
   origin: GeoPoint | null,
   notes: string[],
   mapsKey?: string,
-): Promise<string | null> {
+): Promise<{ anchor: GeoPoint; stopText: string } | null> {
   const stopText = cleanStopQuery(query);
   const anchor = (await geocodeText(stopText, mapsKey)) ?? origin;
   if (!anchor) {
-    notes.push(`layer 3: could not locate "${stopText}" (no device location either)`);
+    notes.push(`could not locate "${stopText}" and no device location either`);
     return null;
   }
-  const hereKey = process.env.HERE_API_KEY?.trim();
+  return { anchor, stopText };
+}
+
+/** Transitland v2 stop departures for an anchor. Null = key unset / no data (reason appended to notes). */
+export async function transitlandDepartures(
+  anchor: GeoPoint,
+  stopText: string,
+  notes: string[],
+): Promise<string | null> {
   const tlKey = process.env.TRANSITLAND_API_KEY?.trim();
-  if (!hereKey && !tlKey) {
-    notes.push("layer 3 skipped: no HERE_API_KEY / TRANSITLAND_API_KEY set (free keys: developer.here.com, transit.land)");
+  if (!tlKey) {
+    notes.push("transitland skipped: TRANSITLAND_API_KEY not set (free key: transit.land)");
     return null;
   }
-  if (tlKey) {
-    try {
-      const stopsUrl = `https://transit.land/api/v2/rest/stops?lat=${anchor.lat.toFixed(6)}&lon=${anchor.lng.toFixed(6)}&radius=400&limit=3&apikey=${encodeURIComponent(tlKey)}`;
-      const stopsRes = await fetch(stopsUrl, { headers: { Accept: "application/json" } });
-      const stopsJson = (await stopsRes.json().catch(() => ({}))) as { stops?: { onestop_id?: string; name?: string }[]; error?: string };
-      const stop = (stopsJson.stops ?? []).find((st) => st.onestop_id);
-      if (stopsRes.ok && stop?.onestop_id) {
-        const depUrl = `https://transit.land/api/v2/rest/departures?stop=${encodeURIComponent(stop.onestop_id)}&included=route&limit=12&apikey=${encodeURIComponent(tlKey)}`;
-        const depRes = await fetch(depUrl, { headers: { Accept: "application/json" } });
-        const depJson = (await depRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
-        if (depRes.ok) {
-          const text = formatThirdPartyDepartures(stop.name ?? stopText, parseTransitlandDepartures(depJson));
-          if (!text.startsWith("No upcoming")) return text;
-          notes.push(`transitland: stop "${stop.name ?? stop.onestop_id}" answered but nothing departs within 12 h`);
-        } else {
-          notes.push(`transitland departures: HTTP ${depRes.status} ${JSON.stringify(depJson).slice(0, 120)}`);
-        }
-      } else {
-        notes.push(`transitland stops: HTTP ${stopsRes.status} ${stopsJson.error ?? "no stop within 400 m"}`);
-      }
-    } catch (err) {
-      notes.push(`transitland failed: ${err instanceof Error ? err.message : String(err).slice(0, 120)}`);
-    }
-  }
-  if (hereKey) {
-    try {
-      const url = `https://transit.hereapi.com/v8/departures?in=${anchor.lat.toFixed(6)},${anchor.lng.toFixed(6)};r=250&return=time,headsign,platform,transport&apiKey=${encodeURIComponent(hereKey)}`;
-      const res = await fetch(url, { headers: { Accept: "application/json" } });
-      const json = (await res.json().catch(() => ({}))) as HereDeparturesResponse & { title?: string; error?: string };
-      if (!res.ok) {
-        notes.push(`HERE departures: HTTP ${res.status} ${json.error ?? json.title ?? ""}`.trim().slice(0, 200));
-      } else {
-        const placeName = json.places?.[0]?.place?.name ?? stopText;
-        const text = formatThirdPartyDepartures(placeName, parseHereDepartures(json));
+  try {
+    const stopsUrl = `https://transit.land/api/v2/rest/stops?lat=${anchor.lat.toFixed(6)}&lon=${anchor.lng.toFixed(6)}&radius=400&limit=3&apikey=${encodeURIComponent(tlKey)}`;
+    const stopsRes = await fetch(stopsUrl, { headers: { Accept: "application/json" } });
+    const stopsJson = (await stopsRes.json().catch(() => ({}))) as { stops?: { onestop_id?: string; name?: string }[]; error?: string };
+    const stop = (stopsJson.stops ?? []).find((st) => st.onestop_id);
+    if (stopsRes.ok && stop?.onestop_id) {
+      const depUrl = `https://transit.land/api/v2/rest/departures?stop=${encodeURIComponent(stop.onestop_id)}&included=route&limit=12&apikey=${encodeURIComponent(tlKey)}`;
+      const depRes = await fetch(depUrl, { headers: { Accept: "application/json" } });
+      const depJson = (await depRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
+      if (depRes.ok) {
+        const text = formatThirdPartyDepartures(stop.name ?? stopText, parseTransitlandDepartures(depJson));
         if (!text.startsWith("No upcoming")) return text;
-        notes.push("HERE: answered but nothing departs within 12 h");
+        notes.push(`transitland: stop "${stop.name ?? stop.onestop_id}" answered but nothing departs within 12 h`);
+      } else {
+        notes.push(`transitland departures: HTTP ${depRes.status} ${JSON.stringify(depJson).slice(0, 120)}`);
       }
-    } catch (err) {
-      notes.push(`HERE failed: ${err instanceof Error ? err.message : String(err).slice(0, 120)}`);
+    } else {
+      notes.push(`transitland stops: HTTP ${stopsRes.status} ${stopsJson.error ?? "no stop within 400 m"}`);
     }
+  } catch (err) {
+    notes.push(`transitland failed: ${err instanceof Error ? err.message : String(err).slice(0, 120)}`);
+  }
+  return null;
+}
+
+/** HERE Public Transit v8 departures for an anchor. Null = key unset / no data. */
+export async function hereDepartures(
+  anchor: GeoPoint,
+  stopText: string,
+  notes: string[],
+): Promise<string | null> {
+  const hereKey = process.env.HERE_API_KEY?.trim();
+  if (!hereKey) {
+    notes.push("HERE skipped: HERE_API_KEY not set (free key: developer.here.com)");
+    return null;
+  }
+  try {
+    const url = `https://transit.hereapi.com/v8/departures?in=${anchor.lat.toFixed(6)},${anchor.lng.toFixed(6)};r=250&return=time,headsign,platform,transport&apiKey=${encodeURIComponent(hereKey)}`;
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const json = (await res.json().catch(() => ({}))) as HereDeparturesResponse & { title?: string; error?: string };
+    if (!res.ok) {
+      notes.push(`HERE departures: HTTP ${res.status} ${json.error ?? json.title ?? ""}`.trim().slice(0, 200));
+      return null;
+    }
+    const placeName = json.places?.[0]?.place?.name ?? stopText;
+    const text = formatThirdPartyDepartures(placeName, parseHereDepartures(json));
+    if (!text.startsWith("No upcoming")) return text;
+    notes.push("HERE: answered but nothing departs within 12 h");
+  } catch (err) {
+    notes.push(`HERE failed: ${err instanceof Error ? err.message : String(err).slice(0, 120)}`);
   }
   return null;
 }
@@ -611,20 +625,11 @@ export function googleDateTimeToMs(dt?: GoogleDateTime): number | null {
   return ms;
 }
 
-interface RoutesLocalizedTime {
-  time?: GoogleDateTime;
-  timeZone?: string;
-}
-
 interface RoutesApiResponse {
   routes?: {
     legs?: {
       /** REST duration, e.g. "1800s" — the journey's door-to-door time. */
       duration?: string;
-      localizedValues?: {
-        departureTime?: RoutesLocalizedTime;
-        arrivalTime?: RoutesLocalizedTime;
-      };
       steps?: {
         transitDetails?: {
           stopDetails?: {
@@ -654,7 +659,12 @@ export async function routesApiTransit(
     // steps.transitDetails.stopDetails) — a mask naming nonexistent fields is
     // EXACTLY what produced Google's 400 "Request contains an invalid
     // argument" on every request since the fallback was added.
-    const FIELD_MASK = "routes.legs.steps.transitDetails,routes.legs.duration,routes.legs.localizedValues.departureTime,routes.legs.localizedValues.arrivalTime";
+    // VERIFIED against the schema: RouteLeg has `duration` and
+    // `steps.transitDetails`; RouteLegLocalizedValues has NO time fields
+    // (distance/duration/staticDuration only) — putting time paths there
+    // 400s with fieldViolations (caught in the 13:33 log). No leg-level
+    // schedule time exists in the API; stopDetails times + duration only.
+    const FIELD_MASK = "routes.legs.steps.transitDetails,routes.legs.duration";
     const call = (body: Record<string, unknown>): Promise<Response> =>
       fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
         method: "POST",
@@ -691,16 +701,14 @@ export async function routesApiTransit(
     const first = tds[0]!;
     const last = tds[tds.length - 1]!;
     // Some networks (Singapore's among them) publish no real-time component,
-    // so stopDetails times can be absent — leg-level schedule times and the
-    // journey duration are the honest fallbacks.
-    const legDep = leg?.localizedValues?.departureTime;
-    const legArr = leg?.localizedValues?.arrivalTime;
-    const depMs = googleDateTimeToMs(first.stopDetails?.departureTime) ?? googleDateTimeToMs(legDep?.time);
-    const arrMs = googleDateTimeToMs(last.stopDetails?.arrivalTime) ?? googleDateTimeToMs(legArr?.time);
+    // so stopDetails times can be absent — the journey duration is then the
+    // honest fallback ("about 45 min door to door").
+    const depMs = googleDateTimeToMs(first.stopDetails?.departureTime);
+    const arrMs = googleDateTimeToMs(last.stopDetails?.arrivalTime);
     const legDurationS = /^([\d.]+)s$/.exec(leg?.duration ?? "")?.[1];
     const line = first.transitLine?.nameShort ?? first.transitLine?.name ?? "transit";
     const depIn = depMs !== null ? Math.max(0, Math.round((depMs - Date.now()) / 60000)) : null;
-    const arrTz = last.stopDetails?.arrivalTime?.timeZone ?? legArr?.timeZone;
+    const arrTz = last.stopDetails?.arrivalTime?.timeZone;
     const arrStr = (() => {
       if (arrMs === null) return null;
       try {

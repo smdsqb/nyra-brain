@@ -28,7 +28,7 @@ export interface TransitResult {
   raw?: unknown;
 }
 
-import { geocodeText, parseTransitQuery, routesApiTransit, thirdPartyDepartures, transitAppAnswer } from "./transit";
+import { geocodeText, hereDepartures, parseTransitQuery, resolveStopAnchor, routesApiTransit, transitAppAnswer, transitlandDepartures } from "./transit";
 
 export { parseTransitQuery };
 
@@ -325,42 +325,71 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
   const notes: string[] = [];
   const key = process.env.TRANSIT_API_KEY?.trim();
   const mapsKey = process.env.MAPS_API_KEY?.trim();
+  const { from, to } = parseTransitQuery(query);
 
-  // 1) TransitApp v4 — primary.
+  // ------------------------------------------------------------------
+  // DEPARTURES-STYLE ask ("trains from Bath", "bus 4 from Avila Gardens",
+  // "when is my bus coming"). ORDER (owner's spec): Transitland FIRST,
+  // then the og TransitApp, then HERE. Google Routes has NO stop-departures
+  // endpoint, so it never sees these; Transitland has no journey planner,
+  // so it only appears on this branch.
+  // ------------------------------------------------------------------
+  if (!to) {
+    const loc = await resolveStopAnchor(from ?? query, origin ?? null, notes, mapsKey);
+    if (loc) {
+      const tl = await transitlandDepartures(loc.anchor, loc.stopText, notes);
+      if (tl) {
+        return { live: true, source: "Transitland v2 (real-time)", answer: tl, raw: notes.slice() };
+      }
+    }
+    if (key) {
+      const base = process.env.TRANSIT_API_URL?.trim() || "https://external.transitapp.com";
+      try {
+        const answer = await transitAppAnswer(query, { key, base, mapsKey, origin: origin ?? null }, notes);
+        if (answer) {
+          return { live: true, source: "TransitApp v4 (real-time)", answer, raw: notes.slice() };
+        }
+        notes.unshift(`TransitApp v4 (${base}) could not answer`);
+      } catch (err) {
+        notes.unshift(`TransitApp v4 (${base}) failed: ${err instanceof Error ? err.message : String(err).slice(0, 160)}`);
+      }
+    } else {
+      notes.push("TRANSIT_API_KEY not set");
+    }
+    const anchor = origin ?? loc?.anchor ?? null;
+    if (anchor) {
+      const here = await hereDepartures(anchor, from ?? query, notes);
+      if (here) {
+        return { live: true, source: "HERE Public Transit (real-time)", answer: here, raw: notes.slice() };
+      }
+    }
+    return lastResortTransitAnswer(notes, from);
+  }
+
+  // ------------------------------------------------------------------
+  // JOURNEY ask ("from X to Y"): the og Transit plans it, Google Routes
+  // backs it up, and when both fail the user still gets a calm answer.
+  // ------------------------------------------------------------------
   if (key) {
     const base = process.env.TRANSIT_API_URL?.trim() || "https://external.transitapp.com";
-    const opts = { key, base, mapsKey, origin: origin ?? null };
     try {
-      const answer = await transitAppAnswer(query, opts, notes);
+      const answer = await transitAppAnswer(query, { key, base, mapsKey, origin: origin ?? null }, notes);
       if (answer) {
         return { live: true, source: "TransitApp v4 (real-time)", answer, raw: notes.slice() };
       }
       notes.unshift(`TransitApp v4 (${base}) could not answer`);
     } catch (err) {
-      notes.unshift(`TransitApp v4 (${base}) failed: ${err instanceof Error ? err.message : String(err)}`);
+      notes.unshift(`TransitApp v4 (${base}) failed: ${err instanceof Error ? err.message : String(err).slice(0, 160)}`);
     }
   } else {
     notes.push("TRANSIT_API_KEY not set");
   }
-
-  // 2) Google Routes API (new) fallback.
   if (!mapsKey) {
     notes.push("MAPS_API_KEY not set — no Google fallback available");
-    return { live: false, source: "none", answer: null, note: notes.join("; ") };
-  }
-  const { from, to } = parseTransitQuery(query);
-  if (!to) {
-    // Departures-style ask ("trains from Bath", "bus 4 from Avila Gardens").
-    // Google Routes only plans journeys — it has NO stop-departures endpoint
-    // — so the third layer (HERE / Transitland key slots) answers these.
-    const third = await thirdPartyDepartures(from ?? query, origin ?? null, notes, mapsKey);
-    if (third) {
-      return { live: true, source: "layer 3 (HERE/Transitland real-time)", answer: third, raw: notes.slice() };
-    }
     return lastResortTransitAnswer(notes, from);
   }
-  // The explicitly stated "from" wins over the device origin (same rule as
-  // TransitApp above): "from Caldecott" must not start from where the phone is.
+  // The explicitly stated "from" wins over the device origin: "from
+  // Caldecott" must not start from wherever the phone happens to be.
   let originPoint = origin ?? null;
   if (from) {
     const geoFrom = await geocodeText(from, mapsKey);

@@ -10,6 +10,7 @@ import { describe, it } from "node:test";
 import { claimPairing, generatePairingCode, removePairedApp, startPairing } from "../lib/pairing";
 import { freshStore } from "../lib/store";
 import { parseTransitQuery } from "../lib/maps";
+import { registerOwnerApp } from "../lib/pairing";
 
 describe("pairing code generation", () => {
   it("returns six-digit, zero-padded codes", () => {
@@ -249,5 +250,31 @@ describe("Routes API (new) waypoints", () => {
   it("uses latlng when coords are known", () => {
     const wp = buildWaypoint({ coords: { lat: 51.75, lng: -1.26 }, text: "Oxford" });
     assert.deepStrictEqual(wp, { location: { latLng: { latitude: 51.75, longitude: -1.26 } } });
+  });
+});
+
+describe("two-tier pairing hierarchy (nyra_app)", () => {
+  it("register_owner announces the owner device; a claim can never become owner", () => {
+    const store = freshStore();
+    const owner = registerOwnerApp(store, { name: "Dad's phone", platform: "android" });
+    assert.equal(owner.role, "owner");
+    // Upsert: registering again does not duplicate.
+    const again = registerOwnerApp(store, { name: "Dad's phone" });
+    assert.equal(store.pairedApps.length, 1);
+    assert.equal(again.id, owner.id);
+    const challenge = startPairing(store);
+    const claim = claimPairing(store, challenge.code, { name: "Maya's phone" });
+    assert.ok(claim.ok);
+    assert.equal(claim.app.role, "companion", "a claim is always a companion");
+    assert.equal(store.pairedApps.filter((a) => a.role === "owner").length, 1);
+    assert.equal(store.pairedApps.filter((a) => a.role === "companion").length, 1);
+  });
+
+  it("role forced to companion even if a claim asks for owner", () => {
+    const store = freshStore();
+    const challenge = startPairing(store);
+    const claim = claimPairing(store, challenge.code, { name: "sneaky", role: "owner" });
+    assert.ok(claim.ok);
+    assert.equal(claim.app.role, "companion");
   });
 });

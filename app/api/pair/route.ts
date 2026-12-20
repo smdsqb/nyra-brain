@@ -8,7 +8,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { claimPairing, removePairedApp, startPairing } from "@/lib/pairing";
+import { claimPairing, registerOwnerApp, removePairedApp, startPairing } from "@/lib/pairing";
 
 interface PairRequest {
   action?: unknown;
@@ -38,6 +38,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     });
   }
 
+  if (action === "register_owner") {
+    // nyra_app two-tier pairing: the owner phone announces its direct
+    // glasses link (the link itself never touches the cloud). Upsert.
+    const app = registerOwnerApp(store, {
+      name: typeof body.name === "string" ? body.name : undefined,
+      pushToken: typeof body.pushToken === "string" ? body.pushToken : undefined,
+      platform: typeof body.platform === "string" ? body.platform : undefined,
+    });
+    addEvent(store, "pair", "owner_linked", `${app.name} is the glasses' home base (owner link announced; family codes may now be minted)`);
+    return NextResponse.json({ ok: true, app, pairedApps: store.pairedApps });
+  }
+
   if (action === "claim") {
     const code = typeof body.code === "string" ? body.code : "";
     const result = claimPairing(store, code, {
@@ -61,7 +73,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ ok: true, pairedApps: store.pairedApps });
   }
 
-  return NextResponse.json({ error: "action must be start | claim | remove" }, { status: 400 });
+  return NextResponse.json({ error: "action must be start | register_owner | claim | remove" }, { status: 400 });
 }
 
 export async function GET(): Promise<NextResponse> {

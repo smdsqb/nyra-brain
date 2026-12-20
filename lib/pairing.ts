@@ -52,7 +52,12 @@ export type ClaimResult =
   | { ok: false; error: string };
 
 /** Claim a code -> bind a companion app. Single-claim, TTL-checked. */
-export function claimPairing(store: NyraStore, code: string, opts: { name?: string; pushToken?: string; platform?: string } = {}, now = new Date()): ClaimResult {
+export function claimPairing(
+  store: NyraStore,
+  code: string,
+  opts: { name?: string; pushToken?: string; platform?: string; role?: "owner" | "companion" } = {},
+  now = new Date(),
+): ClaimResult {
   const clean = code.replace(/\D/g, "");
   if (clean.length !== 6) return { ok: false, error: "the code is six digits" };
   const challenge = store.pairings.find((p) => p.code === clean && !p.claimed);
@@ -70,6 +75,9 @@ export function claimPairing(store: NyraStore, code: string, opts: { name?: stri
     pairedAt: now.toISOString(),
     pushToken: opts.pushToken?.trim() || null,
     platform: opts.platform?.trim() || "unknown",
+    // A claim is ALWAYS a companion — the owner link is device-to-glasses and
+    // announces itself via registerOwnerApp, never through a spoken code.
+    role: opts.role === "owner" ? "companion" : "companion",
   };
   store.pairedApps.push(app);
   return {
@@ -77,6 +85,43 @@ export function claimPairing(store: NyraStore, code: string, opts: { name?: stri
     app,
     spokenLine: `Paired. ${app.name} will now get the family notifications.`,
   };
+}
+
+/**
+ * The owner phone (Dad's) announces its direct glasses link. The link itself
+ * stays device-to-glasses (no cloud) — this only records presence so the
+ * backend and companions know the hierarchy exists. Upsert: one owner at a
+ * time; re-registration refreshes the record.
+ */
+export function registerOwnerApp(
+  store: NyraStore,
+  opts: { name?: string; pushToken?: string; platform?: string } = {},
+  now = new Date(),
+): PairedApp {
+  const name = opts.name?.trim();
+  // Re-registration of the SAME device refreshes it in place (no duplicate).
+  if (name) {
+    const existing = store.pairedApps.find((a) => a.name === name);
+    if (existing) {
+      store.pairedApps = store.pairedApps.filter((a) => a.role !== "owner" || a === existing);
+      existing.role = "owner";
+      existing.pushToken = opts.pushToken?.trim() || existing.pushToken;
+      existing.platform = opts.platform?.trim() || existing.platform;
+      return existing;
+    }
+  }
+  // A different device takes over as owner: demote any previous owner entry.
+  store.pairedApps = store.pairedApps.filter((a) => a.role !== "owner");
+  const app: PairedApp = {
+    id: nextId("app"),
+    name: name || "Dad's phone",
+    pairedAt: now.toISOString(),
+    pushToken: opts.pushToken?.trim() || null,
+    platform: opts.platform?.trim() || "unknown",
+    role: "owner",
+  };
+  store.pairedApps.push(app);
+  return app;
 }
 
 export function removePairedApp(store: NyraStore, id: string): boolean {

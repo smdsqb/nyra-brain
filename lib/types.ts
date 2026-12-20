@@ -37,6 +37,19 @@ export interface LabelParse {
   bottle_visible: boolean;
   /** "good" | "blurry" | "dark" */
   image_quality: "good" | "blurry" | "dark";
+  // ---- richer identification fields (optional; added for identify_medicine) ----
+  /** Generic (chemical) name when printed separately, e.g. "Metformin HCl". */
+  generic_name?: string | null;
+  /** tablet / capsule / syrup / injection / strip / bottle ... */
+  form?: string | null;
+  /** Manufacturer as printed, when readable. */
+  manufacturer?: string | null;
+  /** What the label says it is FOR, when printed (never inferred). */
+  purpose_text?: string | null;
+  /** Primary language(s) the label text was read in. */
+  label_language?: string | null;
+  /** Extra safety text printed on the label (warnings, "Schedule H", etc.). */
+  printed_warnings?: string | null;
 }
 
 // ---------- Contacts ----------
@@ -71,6 +84,14 @@ export interface PairedApp {
   /** FCM / web-push registration token; null until the app registers it. */
   pushToken: string | null;
   platform: string;
+  /**
+   * Two-tier pairing hierarchy (nyra_app README): "owner" is Dad's phone —
+   * it pairs with the glasses DIRECTLY (device-to-glasses) and only
+   * ANNOUNCES its link to the backend via register_owner; "companion" is a
+   * family phone that claims a spoken six-digit code and receives alerts
+   * only. A claim can never mint an owner.
+   */
+  role: "owner" | "companion";
 }
 
 export interface PairingChallenge {

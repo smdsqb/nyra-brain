@@ -139,9 +139,16 @@ export function providerBanner(): string {
 // ---------------------------------------------------------------------------
 // Companion-app push: the PRIMARY notification channel once an app is paired
 // (see lib/pairing.ts). SMS/Telegram remain fallbacks for family without the
-// app. Delivery uses the FCM HTTP legacy API when FIREBASE_SERVER_KEY is set;
-// otherwise the push is logged as simulated so the flow stays testable.
+// app. Delivery chain:
+//   1. FCM HTTP v1 when FIREBASE_SERVICE_ACCOUNT is set (data-only message;
+//      the app deep-links off {type, severity}; critical rides the
+//      nyra-critical channel at high priority). Legacy keys are deprecated
+//      by Google — see nyra_app/backend-notes.md for the patch this follows.
+//   2. Legacy FCM API when only FIREBASE_SERVER_KEY is set (still works today).
+//   3. Simulated when neither is configured, so the flow stays testable.
 // ---------------------------------------------------------------------------
+
+import { getAccessToken, readServiceAccount } from "./fcmAuth";
 
 export interface PushDelivery {
   app: string;
@@ -159,13 +166,79 @@ export async function sendPushToPairedApps(
   const serverKey = process.env.FIREBASE_SERVER_KEY?.trim();
   const deliveries: PushDelivery[] = [];
 
+  // Resolve the HTTP v1 token ONCE (shared across recipients, cached 1 h).
+  let v1Token: string | null = null;
+  let v1ProjectId: string | null = null;
+  if (process.env.FIREBASE_SERVICE_ACCOUNT?.trim()) {
+    try {
+      v1Token = await getAccessToken();
+      v1ProjectId = readServiceAccount(process.env.FIREBASE_SERVICE_ACCOUNT)?.parts.projectId ?? null;
+    } catch (err) {
+      // Broken v1 config must NOT silently downgrade to simulated when the
+      // legacy key is available — record the failure and try legacy below.
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!serverKey) {
+        return pairedApps.map((app) => ({
+          app: app.name,
+          ok: false,
+          simulated: false,
+          detail: `FCM v1 auth failed and no legacy key: ${msg}`,
+        }));
+      }
+      v1Token = null;
+      deliveries.push({ app: "(config)", ok: false, simulated: false, detail: `FCM v1 auth failed, falling back to legacy: ${msg}` });
+    }
+  }
+
   for (const app of pairedApps) {
     if (!app.pushToken) {
       deliveries.push({ app: app.name, ok: true, simulated: true, detail: "paired but no push token registered yet" });
       continue;
     }
+
+    if (v1Token && v1ProjectId) {
+      const severity = String(data?.severity ?? "info");
+      try {
+        // Data-only per backend-notes.md: the app maps {type, severity} to the
+        // right screen; critical goes to the bypass-DND nyra-critical channel.
+        const res = await fetch(`https://fcm.googleapis.com/v1/projects/${v1ProjectId}/messages:send`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${v1Token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              token: app.pushToken,
+              data: {
+                type: String(data?.type ?? "info"),
+                severity,
+                title,
+                body: bodyText,
+                eventId: String(data?.eventId ?? data?.id ?? "unknown"),
+              },
+              android: {
+                priority: severity === "critical" ? "high" : "normal",
+                notification: {
+                  channel_id: severity === "critical" ? "nyra-critical" : "nyra-info",
+                },
+              },
+            },
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { name?: string; error?: { message?: string } };
+        deliveries.push({
+          app: app.name,
+          ok: res.ok,
+          simulated: false,
+          detail: res.ok ? `FCM v1 delivered (${json.name?.slice(0, 40) ?? "ok"})` : `FCM v1 HTTP ${res.status}: ${json.error?.message ?? "unknown error"}`,
+        });
+        continue;
+      } catch (err) {
+        deliveries.push({ app: app.name, ok: false, simulated: false, detail: `FCM v1 request failed: ${err instanceof Error ? err.message : String(err)}` });
+        continue;
+      }
+    }
+
     if (!serverKey) {
-      deliveries.push({ app: app.name, ok: true, simulated: true, detail: `push simulated (FIREBASE_SERVER_KEY not set; token ${app.pushToken.slice(0, 12)}… present)` });
+      deliveries.push({ app: app.name, ok: true, simulated: true, detail: `push simulated (FIREBASE_SERVICE_ACCOUNT / FIREBASE_SERVER_KEY not set; token ${app.pushToken.slice(0, 12)}… present)` });
       continue;
     }
     try {

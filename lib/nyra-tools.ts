@@ -311,6 +311,58 @@ export function createToolExecutor(deps: ExecutorDeps) {
         };
       }
 
+      case "identify_medicine": {
+        const frames = await onReadAloud();
+        if (frames.length === 0) {
+          return {
+            ok: false,
+            instruction: "The camera produced no frames. Ask the user to hold the medicine up facing the camera and try again.",
+          };
+        }
+        try {
+          const res = await fetch("/api/parse-label", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ frames }),
+          });
+          const body = (await res.json()) as {
+            ok?: boolean;
+            parse?: { drug_name?: string; strength_text?: string; multiple_bottles?: boolean };
+            match?: { line?: string; matched?: boolean };
+            error?: string;
+          };
+          ctx.log("api", "identify_medicine", body.ok ? `label read: ${body.parse?.drug_name ?? "?"} ${body.parse?.strength_text ?? ""}` : `identify failed: ${body.error ?? "?"}`, body as Record<string, unknown>);
+          if (!body.ok || !body.match?.line) {
+            return {
+              ok: false,
+              instruction: "The label could not be read. Tell the user calmly to hold the pack steady facing the camera in better light, and try again. NEVER guess which medicine it is.",
+            };
+          }
+          if (body.parse?.multiple_bottles) {
+            return {
+              ok: true,
+              matched: body.match.matched ?? false,
+              line: body.match.line,
+              instruction:
+                `More than one medicine was visible. Say calmly: "I can see more than one pack — hold up just the one you want me to check, a little closer to the camera." Do NOT read the verdict for the wrong pack: repeat the check once a single pack fills the frame. The tentative read was: ${body.match.line}`,
+            };
+          }
+          return {
+            ok: true,
+            matched: body.match.matched ?? false,
+            line: body.match.line,
+            // The line is built server-side from what was actually read and is
+            // safe to say verbatim. Amplify the safety rules around it.
+            instruction: `Say exactly this, then stop: "${body.match.line}" If it was a match and the pack is still in view, you may add one warm sentence offering to check whether this is the dose time. NEVER name a medicine, strength or purpose that is not in the verdict.`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            instruction: `The label service did not answer (${err instanceof Error ? err.message : String(err)}). Tell the user calmly and suggest trying again in a moment.`,
+          };
+        }
+      }
+
       case "start_medication_verification": {
         void verification.start();
         return { ok: true, detail: "Verification state machine started server-side; harness drives the photo/parse loop. Follow the [nyra-system] directives for what to say." };
