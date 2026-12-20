@@ -118,8 +118,14 @@ export function modelCoolingDown(model: string, now = Date.now()): boolean {
   return now < until;
 }
 
-function coolDown(model: string, now = Date.now()): void {
-  cooldowns.set(model, now + COOLDOWN_MS);
+function coolDown(model: string, now = Date.now(), ms = COOLDOWN_MS): void {
+  cooldowns.set(model, now + ms);
+}
+
+/** A per-DAY quota exhaustion deserves a long cooldown, not a 60 s retry loop. */
+export function isDailyQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /per.?day|daily|RPD|quota.*(day|exhaust)/i.test(msg);
 }
 
 export function isQuotaError(err: unknown): boolean {
@@ -173,7 +179,7 @@ export async function runWithTextModel<T>(
       return { value, model: entry.model, fallbacks };
     } catch (err) {
       if (retryOn(err)) {
-        coolDown(entry.model, now);
+        coolDown(entry.model, now, isDailyQuotaError(err) ? 20 * 60_000 : COOLDOWN_MS);
         fallbacks.push(`${entry.model} (${err instanceof Error ? err.message.slice(0, 80) : String(err).slice(0, 80)})`);
         lastErr = err;
         continue;

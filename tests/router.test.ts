@@ -195,3 +195,69 @@ describe("live model discovery", () => {
     );
   });
 });
+
+describe("TransitApp v4 REAL response shapes (captured 2026-12-20)", () => {
+  it("formatPlan reads results-wrapped itineraries with platform + mode names", async () => {
+    const { formatPlan } = await import("../lib/transit");
+    // Trimmed from the live /v4/public/plan response: Oxford -> Bath Spa.
+    const now = 1797770400 * 1000;
+    const itinerary = {
+      start_time: 1797771360,
+      end_time: 1797775020,
+      legs: [
+        {
+          leg_mode: "transit",
+          duration: 600,
+          start_time: 1797771360,
+          departures: [{ departure_time: 1797771360, is_real_time: true, rt_platform_code: "3", is_cancelled: false }],
+          routes: [{ route_short_name: "Great Western", route_type: 2, itineraries: [{ headsign: "Bath Spa" }] }],
+        },
+        { leg_mode: "walk", duration: 300 },
+      ],
+    };
+    const text = formatPlan(itinerary as never, now);
+    assert.match(text, /train Great Western towards Bath Spa/);
+    assert.match(text, /platform 3/);
+    assert.match(text, /\(live\)/);
+    assert.match(text, /Leaves in about 16 min/);
+  });
+
+  it("departures parse route_departures + merged_itineraries (the v4 shape)", async () => {
+    const { formatDepartures } = await import("../lib/transit");
+    const now = 1798500600 * 1000;
+    const routes = [
+      {
+        route_short_name: "GW replacement bus",
+        route_type: 3,
+        merged_itineraries: [
+          { schedule_items: [{ departure_time: 1798500600, scheduled_departure_time: 1798500600, is_real_time: false, is_cancelled: false }] },
+        ],
+      },
+    ];
+    const text = formatDepartures("Bath Spa", routes as never, now);
+    assert.match(text, /bus GW replacement bus to \?: in 0 min/);
+    assert.match(text, /scheduled/);
+  });
+
+  it("newest Live model leads: 4-live before 3.8-live (alphabetical put 3.8 first)", async () => {
+    const { orderLiveCandidates, liveModelVersion } = await import("../lib/live-models");
+    assert.equal(liveModelVersion("gemini-4-live"), 4);
+    assert.equal(liveModelVersion("gemini-3.8-live"), 3.8);
+    const discovered = [
+      { name: "models/gemini-3.8-live", bidi: true },
+      { name: "models/gemini-4-live", bidi: true },
+      { name: "models/gemini-live-1", bidi: true },
+    ];
+    const ordered = orderLiveCandidates(discovered);
+    assert.equal(ordered[0], "gemini-4-live", "GA flagship must be the primary");
+    assert.equal(ordered[1], "gemini-3.8-live");
+    assert.equal(ordered[2], "gemini-live-1");
+  });
+
+  it("a per-day quota error cools the model ~20 min, an RPM error 60 s", async () => {
+    const { isDailyQuotaError } = await import("../lib/model-router");
+    assert.equal(isDailyQuotaError(new Error("Resource has been exhausted (e.g. check quota) ... PerDay: 20")), true);
+    assert.equal(isDailyQuotaError(new Error("Resource has been exhausted (e.g. check quota) PerMinute: 5")), false);
+    assert.equal(isDailyQuotaError(new Error("random failure")), false);
+  });
+});

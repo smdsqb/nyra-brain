@@ -59,6 +59,10 @@ export class NyraLive {
   private reconnectAttempts = 0;
   /** True once THIS session finished the setup handshake (bidiSetupComplete). */
   private setupComplete = false;
+  /** When the current session completed setup — early drops mark the model unstable. */
+  private setupCompletedAt = 0;
+  /** Live models that dropped too soon, with cooldown expiry timestamps. */
+  private modelCooldowns = new Map<string, number>();
   private lastAudioInAt = 0;
   private pendingLatency = false;
   private gotAudioThisTurn = false;
@@ -119,7 +123,12 @@ export class NyraLive {
       }
       this.handlers.onLog("system", `live ladder: ${candidates.join(" → ")}`);
       let lastError = "";
+      const anyHealthy = candidates.some((m) => (this.modelCooldowns.get(m) ?? 0) < Date.now());
       for (const model of candidates) {
+        if ((this.modelCooldowns.get(model) ?? 0) >= Date.now() && anyHealthy) {
+          this.handlers.onLog("system", `skipping ${model} — dropped too soon recently`);
+          continue;
+        }
         let token = carriedToken;
         carriedToken = null;
         if (!token) {
@@ -203,6 +212,15 @@ export class NyraLive {
           return;
         }
         this.setupComplete = false;
+        // A session that died within 90 s of setup marks its MODEL unstable
+        // (the dashboard showed 31 churned sessions on one model). Cool it 5
+        // minutes so reconnects walk DOWN the ladder instead of bouncing on
+        // the same flaky model forever.
+        const livedFor = Date.now() - this.setupCompletedAt;
+        if (livedFor < 90_000) {
+          this.modelCooldowns.set(token.model, Date.now() + 5 * 60_000);
+          this.handlers.onLog("system", `${token.model} dropped after ${Math.round(livedFor / 1000)}s — cooling it 5 min, ladder will prefer a steadier model`);
+        }
         this.handlers.onConnState("reconnecting", `closed (${e.code})`);
         this.handlers.onLog("system", `live session closed (code ${e.code}) — reconnecting`);
         void this.scheduleReconnect();
@@ -232,6 +250,7 @@ export class NyraLive {
   private handleMessage(msg: LiveServerMessage): void {
     if (msg.setupComplete) {
       this.setupComplete = true;
+      this.setupCompletedAt = Date.now();
       this.reconnectAttempts = 0; // a healthy handshake resets the drop counter
     }
     if (msg.sessionResumptionUpdate?.newHandle) {

@@ -23,10 +23,29 @@ export interface DiscoveredModels {
 /** Preference tiers for discovered LIVE model IDs. Lower = tried first. */
 export function liveModelTier(name: string): number {
   const n = name.replace(/^models\//, "");
-  if (/^gemini-\d+(\.\d+)?-live$/.test(n)) return 0; // GA numbered Live models (4-live / 3.8-live: unlimited sessions on the user's tier)
+  if (/^gemini-\d+(\.\d+)?-live$/.test(n)) return 0; // GA numbered Live models (unlimited sessions on the user's tier)
   if (n.includes("native-audio")) return 1; // legacy native audio (1M TPM, shutdown 2027-03-31)
   if (n.includes("live")) return 2; // legacy live/duplex naming
   return 3; // anything else bidi-capable
+}
+
+/**
+ * Version number of a numbered Live model for ordering: "gemini-4-live" -> 4,
+ * "gemini-3.8-live" -> 3.8. Unknown shapes sort last (0).
+ */
+export function liveModelVersion(name: string): number {
+  const m = /^gemini-(\d+(?:\.\d+)?)-live$/.exec(name.replace(/^models\//, ""));
+  return m?.[1] ? parseFloat(m[1]) : 0;
+}
+
+/**
+ * Sort key: tier first, then NEWEST version within the tier (4-live must lead
+ * 3.8-live — alphabetical order put 3.8 first and the dashboard showed 31
+ * churned sessions on the older model while 4-live sat unused), then name.
+ */
+export function liveModelSortKey(name: string): string {
+  const v = liveModelVersion(name);
+  return `${liveModelTier(name)}|${(999 - v).toFixed(3).padStart(6, "0")}|${name}`;
 }
 
 /** Preference tiers for discovered TEXT model IDs (quality-first). */
@@ -50,10 +69,10 @@ export function orderLiveCandidates(discovered: { name: string; bidi: boolean }[
     const existing = new Set(bidiModels);
     const hinted = envHint.filter((m) => existing.has(m));
     // Anything bidi-capable but NOT in the hint still trails the hint order.
-    const rest = bidiModels.filter((m) => !hinted.includes(m)).sort((a, b) => liveModelTier(a) - liveModelTier(b) || a.localeCompare(b));
+    const rest = bidiModels.filter((m) => !hinted.includes(m)).sort((a, b) => liveModelSortKey(a).localeCompare(liveModelSortKey(b)));
     return [...hinted, ...rest];
   }
-  return [...bidiModels].sort((a, b) => liveModelTier(a) - liveModelTier(b) || a.localeCompare(b));
+  return [...bidiModels].sort((a, b) => liveModelSortKey(a).localeCompare(liveModelSortKey(b)));
 }
 
 /**

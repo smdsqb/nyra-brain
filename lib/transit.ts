@@ -42,6 +42,8 @@ interface TaScheduleItem {
   scheduled_departure_time?: number;
   is_real_time?: boolean;
   is_cancelled?: boolean;
+  /** Live platform override (e.g. "3") — genuinely useful for rail users. */
+  rt_platform_code?: string;
 }
 
 interface TaItinerary {
@@ -49,12 +51,39 @@ interface TaItinerary {
   schedule_items?: TaScheduleItem[];
 }
 
+interface TaMergedItinerary {
+  /** The v4 departures shape nests items here; `itineraries` may carry headsigns. */
+  schedule_items?: TaScheduleItem[];
+  itineraries?: TaItinerary[];
+}
+
 interface TaRoute {
   route_short_name?: string;
   route_long_name?: string;
   route_mode_name?: string;
+  /** GTFS route_type: 0 tram, 1 metro, 2 rail, 3 bus, 4 ferry, 7 coach... */
+  route_type?: number;
   route_timezone?: string;
   itineraries?: TaItinerary[];
+  /** v4 stop_departures wraps items here instead of `itineraries`. */
+  merged_itineraries?: TaMergedItinerary[];
+}
+
+/** GTFS route_type -> human mode name (v4 often leaves route_mode_name null). */
+export function routeTypeName(routeType: number | undefined): string {
+  switch (routeType) {
+    case 0: return "tram";
+    case 1: return "metro";
+    case 2: return "train";
+    case 3: return "bus";
+    case 4: return "ferry";
+    case 5: return "cable car";
+    case 6: return "gondola";
+    case 7: return "coach";
+    case 11: return "trolleybus";
+    case 12: return "monorail";
+    default: return "transit";
+  }
 }
 
 export interface TaPlanLeg {
@@ -181,22 +210,36 @@ export function buildWaypoint(w: { coords?: GeoPoint | null; text: string }): Re
 /** Search TransitApp stops by name near an anchor point. */
 async function searchStops(opts: TransitOpts, query: string, anchor: GeoPoint | null): Promise<TaStop[]> {
   if (!anchor) return [];
+  // VERIFIED against the live v4 API (2026-12-20): the response is
+  // {"results": [...]} — the old code read "stops" and always saw none.
   const json = (await taGet(opts, "/v4/public/search_stops", {
     lat: anchor.lat.toFixed(6),
     lon: anchor.lng.toFixed(6),
     query,
     max_num_results: 5,
-  })) as { stops?: TaStop[] } | TaStop[];
-  const stops = Array.isArray(json) ? json : (json.stops ?? []);
-  return stops.filter((s) => s.global_stop_id);
+  })) as { results?: TaStop[]; stops?: TaStop[] } | TaStop[];
+  const jsonAny = json as { results?: TaStop[]; stops?: TaStop[] };
+  const stops = Array.isArray(json) ? json : (jsonAny.results ?? jsonAny.stops ?? []);
+  return stops.filter((st) => st.global_stop_id);
 }
 
 /** Live departures for one stop, formatted senior-calm. TZ-relative (in X min) so no timezone math needed. */
-export function formatDepartures(stopName: string, routes: TaRoute[], now = Date.now()): string {
+export function formatDepartures(stopName: string, routesRaw: TaRoute[], now = Date.now()): string {
+  // v4 nests times in merged_itineraries[]; normalize once, here, so every
+  // caller (route + tests) gets the same behavior.
+  const routes = routesRaw.map((r) => ({
+    ...r,
+    itineraries:
+      r.itineraries ??
+      (r.merged_itineraries ?? []).map((m) => ({
+        headsign: m.itineraries?.[0]?.headsign,
+        schedule_items: m.schedule_items ?? [],
+      })),
+  }));
   const rows: string[] = [];
   for (const r of routes.slice(0, 6)) {
     const line = r.route_short_name ?? r.route_long_name ?? "route";
-    const mode = r.route_mode_name ?? "";
+    const mode = r.route_mode_name ?? routeTypeName(r.route_type);
     for (const it of r.itineraries ?? []) {
       const dep = (it.schedule_items ?? [])
         .filter((s) => !s.is_cancelled)
@@ -207,7 +250,9 @@ export function formatDepartures(stopName: string, routes: TaRoute[], now = Date
       const mins = Math.max(0, Math.round(dep * 1000 - now) / 60000);
       const m = Math.round(mins);
       const live = (it.schedule_items ?? []).some((s) => s.is_real_time && (s.departure_time ?? s.scheduled_departure_time) === dep);
-      rows.push(`${mode ? `${mode} ` : ""}${line} to ${it.headsign ?? "?"}: in ${m} min${live ? " (live)" : " (scheduled)"}`);
+      const depItem = (it.schedule_items ?? []).find((s) => (s.departure_time ?? s.scheduled_departure_time) === dep);
+      const platform = depItem?.rt_platform_code ? `, platform ${depItem.rt_platform_code}` : "";
+      rows.push(`${mode} ${line} to ${it.headsign ?? "?"}: in ${m} min${platform}${live ? " (live)" : " (scheduled)"}`);
       break; // first departure per route is enough
     }
     if (rows.length >= 4) break;
@@ -232,11 +277,13 @@ export function formatPlan(it: TaPlanItinerary, now = Date.now()): string {
   for (const leg of transitLegs) {
     const route = leg.routes?.[0];
     const line = route?.route_short_name ?? route?.route_long_name ?? "transit";
-    const mode = route?.route_mode_name ?? "transit";
+    const mode = route?.route_mode_name ?? routeTypeName(route?.route_type);
     const dep = (leg.departures ?? []).map((d) => d.departure_time ?? d.scheduled_departure_time).find((t) => typeof t === "number");
+    const depItem = (leg.departures ?? []).find((d) => (d.departure_time ?? d.scheduled_departure_time) === dep);
     const head = route?.itineraries?.[0]?.headsign;
-    const depPart = typeof dep === "number" ? `departs in ${Math.max(0, Math.round((dep * 1000 - now) / 60000))} min` : "departs soon";
-    parts.push(`${mode} ${line}${head ? ` towards ${head}` : ""} (${depPart}, ${Math.round((leg.duration ?? 0) / 60)} min ride)`);
+    const depPart = typeof dep === "number" ? `departs in ${Math.max(0, Math.round((dep * 1000 - now) / 60000))} min${depItem?.is_real_time ? " (live)" : ""}` : "departs soon";
+    const platform = depItem?.rt_platform_code ? `, platform ${depItem.rt_platform_code}` : "";
+    parts.push(`${mode} ${line}${head ? ` towards ${head}` : ""} (${depPart}${platform}, ${Math.round((leg.duration ?? 0) / 60)} min ride)`);
   }
   if (walkMins > 2) parts.push(`plus about ${walkMins} min walking`);
   if (transitLegs.length > 1) parts.push(`${transitLegs.length - 1} transfer${transitLegs.length > 2 ? "s" : ""}`);
@@ -289,8 +336,11 @@ async function transitAppPlan(opts: TransitOpts, from: string, to: string, notes
     params.to_lon = toCoords.lng.toFixed(6);
   }
 
-  const json = (await taGet(opts, "/v4/public/plan", { ...params, should_update_realtime: true, num_result: 1 })) as { itineraries?: TaPlanItinerary[] };
-  const it = json.itineraries?.[0];
+  // VERIFIED against the live v4 API (2026-12-20): the plan response is
+  // {"results": [<itinerary>...]} — "itineraries" was the v3-era key, so the
+  // old code threw away perfectly good journeys (Oxford -> Bath Spa, live).
+  const json = (await taGet(opts, "/v4/public/plan", { ...params, should_update_realtime: true, num_result: 1 })) as { results?: TaPlanItinerary[]; itineraries?: TaPlanItinerary[] };
+  const it = json.results?.[0] ?? json.itineraries?.[0];
   if (!it) {
     notes.push("TransitApp plan returned no itineraries");
     return null;
@@ -311,12 +361,17 @@ async function transitAppDepartures(opts: TransitOpts, query: string, notes: str
     notes.push(`no stop matching "${query}" near the anchor`);
     return null;
   }
+  // VERIFIED against the live v4 API (2026-12-20): the response is
+  // {"route_departures": [...]} and each route keeps its times inside
+  // merged_itineraries[].schedule_items — "routes"/"itineraries" were both
+  // wrong, so live departures never parsed either.
   const json = (await taGet(opts, "/v4/public/stop_departures", {
     global_stop_ids: stop.global_stop_id,
     should_update_realtime: true,
     max_num_departures: 6,
-  })) as { routes?: TaRoute[] };
-  return formatDepartures(stop.stop_name ?? query, json.routes ?? []);
+  })) as { route_departures?: TaRoute[]; routes?: TaRoute[] };
+  const routes = json.route_departures ?? json.routes ?? [];
+  return formatDepartures(stop.stop_name ?? query, routes);
 }
 
 // ---------------------------------------------------------------------------
@@ -347,21 +402,29 @@ export async function routesApiTransit(
   destination: { coords?: GeoPoint | null; text: string },
 ): Promise<{ answer: string | null; note: string }> {
   try {
-    const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": mapsKey,
-        "X-Goog-FieldMask": "routes.legs.departureTime,routes.legs.arrivalTime,routes.legs.steps.transitDetails",
-      },
-      body: JSON.stringify({
-        origin: buildWaypoint(origin),
-        destination: buildWaypoint(destination),
-        travelMode: "TRANSIT",
-        departureTime: new Date().toISOString(),
-        computeAlternativeRoutes: false,
-      }),
-    });
+    const call = (body: Record<string, unknown>): Promise<Response> =>
+      fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": mapsKey,
+          "X-Goog-FieldMask": "routes.legs.departureTime,routes.legs.arrivalTime,routes.legs.steps.transitDetails",
+        },
+        body: JSON.stringify(body),
+      });
+    const full = {
+      origin: buildWaypoint(origin),
+      destination: buildWaypoint(destination),
+      travelMode: "TRANSIT",
+      departureTime: new Date().toISOString(),
+      computeAlternativeRoutes: false,
+    };
+    let res = await call(full);
+    // TRANSIT is pickier than DRIVE: optional fields we add can be the
+    // "invalid argument". Retry with the minimal valid body before giving up.
+    if (!res.ok && res.status === 400) {
+      res = await call({ origin: full.origin, destination: full.destination, travelMode: "TRANSIT" });
+    }
     const json = (await res.json().catch(() => ({}))) as RoutesApiResponse & { error?: { message?: string } };
     const leg = json.routes?.[0]?.legs?.[0];
     const td = leg?.steps?.find((st) => st.transitDetails)?.transitDetails;
