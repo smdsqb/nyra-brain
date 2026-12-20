@@ -9,7 +9,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { AGENT_MODEL } from "@/lib/megamind";
+import { AGENT_TEXT_LADDER, runWithTextModel } from "@/lib/model-router";
 
 export const runtime = "nodejs";
 
@@ -31,9 +31,10 @@ export async function POST(request: Request): Promise<NextResponse> {
   const store = getStore();
   const ai = new GoogleGenAI({ apiKey });
   try {
-    const resp = await ai.models.generateContent({
-      model: AGENT_MODEL,
-      contents: [
+    const run = await runWithTextModel(AGENT_TEXT_LADDER, (ladderModel) =>
+      ai.models.generateContent({
+        model: ladderModel,
+        contents: [
         {
           role: "user",
           parts: [
@@ -41,11 +42,12 @@ export async function POST(request: Request): Promise<NextResponse> {
             { inlineData: { mimeType, data: body.audio } },
           ],
         },
-      ],
-    });
-    const text = (resp.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
+        ],
+      }),
+    );
+    const text = (run.value.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
     if (!text) return NextResponse.json({ error: "no speech detected" }, { status: 422 });
-    addEvent(store, "system", "stt_ok", `${mimeType} -> ${text.slice(0, 120)}`);
+    addEvent(store, "system", "stt_ok", `${mimeType} -> ${text.slice(0, 120)} (${run.model}${run.fallbacks.length ? `, after ${run.fallbacks.join(", ")}` : ""})`);
     return NextResponse.json({ text });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

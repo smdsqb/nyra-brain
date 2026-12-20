@@ -6,9 +6,25 @@
 
 import type { Modality, Type } from "@google/genai";
 
-export const LIVE_MODEL = process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-live-1";
+export const LIVE_MODEL = process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-2.5-flash-native-audio-dialog";
 export const VISION_MODEL = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-flash-latest";
 export const SESSION_API_VERSION = "v1alpha";
+
+/**
+ * LIVE MODEL LADDER (preference order, from the user's AI Studio quotas):
+ * 2.5 Flash Native Audio Dialog has UNLIMITED sessions/day AND a 1M TPM
+ * budget (15x Live 1) — the always-on camera runs wide open there. The newer
+ * Live models (3 Flash Live, 3.8 Live) take unlimited sessions at 65K TPM;
+ * gemini-live-1 is the last resort (5 RPM / 20 sessions/day). The client
+ * walks this list top-down on connect; the first model that opens wins.
+ */
+export const LIVE_CANDIDATES = (
+  process.env.GEMINI_LIVE_CANDIDATES?.trim() ||
+  "gemini-2.5-flash-native-audio-dialog,gemini-3-flash-live,gemini-3.8-live,gemini-live-1"
+)
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
 
 export const NYRA_SYSTEM_INSTRUCTION = `You are Nyra — a real person talking on a phone call with the user, and you have FULL ACCESS: everything readable on their phone, the open internet whenever you want, and their camera, which you glance at the way a person naturally glances — short, deliberate looks a couple of times when it helps, never a staring feed.
 

@@ -4,16 +4,22 @@
  * open a DIRECT WebSocket to the Gemini Live endpoint. The server-held
  * GEMINI_API_KEY never leaves this route; the persona, tools and audio config
  * are LOCKED into the token via liveConnectConstraints.
+ *
+ * LIVE MODEL LADDER (?model= from the allowlist): the user's free tier gives
+ * the newer Live models UNLIMITED sessions/day (Gemini 2.5 Flash Native Audio
+ * Dialog even has a 1M TPM budget) while Gemini Live 1 is capped at 5 RPM /
+ * 20 RPD. The client walks this list top-down: whichever model opens first
+ * wins, so a quota hit on one never leaves her voiceless.
  */
 
 import { GoogleGenAI, MediaResolution, Modality, Type } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { LIVE_MODEL, NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "@/lib/prompts";
+import { NYRA_SYSTEM_INSTRUCTION, LIVE_CANDIDATES, toolDeclarations } from "@/lib/prompts";
 
 export const runtime = "nodejs";
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(request: Request): Promise<NextResponse> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json(
@@ -21,6 +27,9 @@ export async function GET(): Promise<NextResponse> {
       { status: 500 },
     );
   }
+  const url = new URL(request.url);
+  const requested = url.searchParams.get("model")?.trim();
+  const model = requested && LIVE_CANDIDATES.includes(requested) ? requested : LIVE_CANDIDATES[0];
 
   // Ephemeral auth tokens exist ONLY under v1alpha — the SDK's default v1beta
   // path returns a bare 404 {"message":""} (the exact failure this guards).
@@ -36,7 +45,7 @@ export async function GET(): Promise<NextResponse> {
         expireTime,
         newSessionExpireTime,
         liveConnectConstraints: {
-          model: LIVE_MODEL,
+          model,
           config: {
             responseModalities: [Modality.AUDIO],
             systemInstruction: NYRA_SYSTEM_INSTRUCTION,
@@ -53,14 +62,14 @@ export async function GET(): Promise<NextResponse> {
       },
     });
 
-    addEvent(getStore(), "api", "session_minted", `Ephemeral Live token minted (model ${LIVE_MODEL}, expires ${expireTime})`);
-    return NextResponse.json({ token: token.name, model: LIVE_MODEL, expireTime, newSessionExpireTime });
+    addEvent(getStore(), "api", "session_minted", `Ephemeral Live token minted (model ${model}, expires ${expireTime})`);
+    return NextResponse.json({ token: token.name, model, expireTime, newSessionExpireTime, candidates: LIVE_CANDIDATES });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    addEvent(getStore(), "api", "session_error", `Token mint failed: ${message}`, "warning");
+    addEvent(getStore(), "api", "session_error", `Token mint failed (${model}): ${message}`, "warning");
     const hint = message.includes("404")
       ? " (404 on mint: ephemeral tokens require apiVersion v1alpha and a Gemini Developer API key — not a Vertex AI / service-account key)"
       : "";
-    return NextResponse.json({ error: `Token mint failed: ${message}${hint}` }, { status: 502 });
+    return NextResponse.json({ error: `Token mint failed: ${message}${hint}`, model, candidates: LIVE_CANDIDATES }, { status: 502 });
   }
 }

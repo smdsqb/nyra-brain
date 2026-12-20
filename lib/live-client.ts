@@ -9,7 +9,7 @@
  */
 
 import { GoogleGenAI, MediaResolution, Modality, Type, FunctionResponseScheduling, type Session, type LiveServerMessage, type LiveConnectConfig } from "@google/genai";
-import { LIVE_MODEL, SESSION_API_VERSION, NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "./prompts";
+import { LIVE_CANDIDATES, SESSION_API_VERSION, NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "./prompts";
 import { PCMPlayer } from "./playback";
 
 export type ConnState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
@@ -90,43 +90,69 @@ export class NyraLive {
   async connect(info?: SessionInfo): Promise<void> {
     this.closedByUs = false;
     this.handlers.onConnState("connecting");
+    // LIVE MODEL LADDER: walk the allowlist top-down (1M-TPM native audio
+    // first, unlimited-session Live models next). A model that fails to mint
+    // or open — 429, unknown ID, unsupported config — just moves us down the
+    // list, so Nyra is never voiceless. Proactivity gets one retry without
+    // itself before giving up on that model.
     try {
-      let token = info;
-      if (!token) {
-        const res = await fetch("/api/session", { cache: "no-store" });
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(body.error ?? `session mint failed (${res.status})`);
+      const candidates = info ? [info.model] : LIVE_CANDIDATES;
+      let carriedToken: SessionInfo | null = info ?? null;
+      let lastError = "";
+      for (const model of candidates) {
+        let token = carriedToken;
+        carriedToken = null;
+        if (!token) {
+          try {
+            token = await this.mintSession(model);
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+            this.handlers.onLog("system", `live candidate ${model} mint failed: ${lastError}`);
+            continue;
+          }
         }
-        token = (await res.json()) as SessionInfo;
+        for (const withProactivity of [true, false]) {
+          try {
+            await this.openSession(token, withProactivity);
+            return;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : String(err);
+            if (!withProactivity) {
+              this.handlers.onLog("system", `live candidate ${model} failed: ${lastError}`);
+              break; // next model
+            }
+            this.handlers.onLog("system", `connect with proactivity rejected on ${model} (${lastError}) — retrying without it`);
+          }
+        }
       }
-
-      const ai = new GoogleGenAI({
-        apiKey: token.token,
-        httpOptions: { apiVersion: SESSION_API_VERSION },
-      });
-      let cfg: LiveConnectConfig = this.baseConfig(this.resumptionHandle);
-      let session: Session;
-      try {
-        session = await ai.live.connect({ model: token.model, config: cfg, callbacks: this.callbacks(token) });
-      } catch (err) {
-        // proactivity (or another newer field) may be rejected by the model or
-        // API version — fall back to the conservative config rather than dying.
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!cfg.proactivity) throw err;
-        this.handlers.onLog("system", `connect with proactivity rejected (${msg}) — retrying without it`);
-        cfg = { ...cfg, proactivity: undefined };
-        session = await ai.live.connect({ model: token.model, config: cfg, callbacks: this.callbacks(token) });
-      }
-      this.session = session;
-      this.reconnectAttempts = 0;
-      this.handlers.onConnState("connected");
-      this.handlers.onLog("system", `live session open (model ${token.model}${cfg.proactivity ? ", proactive eyes on" : ""})`);
+      throw new Error(lastError || "no Live model in the ladder could be opened");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.handlers.onConnState("error", message);
       this.handlers.onLog("system", `connect failed: ${message}`);
     }
+  }
+
+  private async mintSession(model?: string): Promise<SessionInfo> {
+    const res = await fetch(`/api/session${model ? `?model=${encodeURIComponent(model)}` : ""}`, { cache: "no-store" });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error ?? `session mint failed (${res.status})`);
+    }
+    return (await res.json()) as SessionInfo;
+  }
+
+  private async openSession(token: SessionInfo, withProactivity: boolean): Promise<void> {
+    const ai = new GoogleGenAI({
+      apiKey: token.token,
+      httpOptions: { apiVersion: SESSION_API_VERSION },
+    });
+    const cfg: LiveConnectConfig = this.baseConfig(this.resumptionHandle);
+    if (!withProactivity) cfg.proactivity = undefined;
+    this.session = await ai.live.connect({ model: token.model, config: cfg, callbacks: this.callbacks(token) });
+    this.reconnectAttempts = 0;
+    this.handlers.onConnState("connected");
+    this.handlers.onLog("system", `live session open (model ${token.model}${cfg.proactivity ? ", proactive eyes on" : ""})`);
   }
 
   /** Wire callbacks for a session; kept separate so the connect fallback can retry. */

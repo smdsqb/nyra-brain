@@ -103,7 +103,7 @@ export interface EventEntry {
   id: string;
   ts: string;
   /** Which subsystem produced this entry. */
-  source: "tool" | "api" | "system" | "transcript" | "language" | "verification" | "sos" | "twilio" | "maps" | "transit" | "push" | "pair";
+  source: "tool" | "api" | "system" | "transcript" | "language" | "verification" | "sos" | "twilio" | "maps" | "transit" | "push" | "pair" | "vision";
   type: string;
   message: string;
   severity: Severity;

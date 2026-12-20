@@ -18,13 +18,12 @@ import { addEvent, getStore } from "@/lib/store";
 import { AGENT_SYSTEM_INSTRUCTION } from "@/lib/prompts";
 import { agentToolDeclarations, executeAgentTool } from "@/lib/agent-tools";
 import {
-  AGENT_MODEL,
-  FAST_MODEL,
   conductorContext,
   pushTurn as recordTurn,
   routeHeuristic,
   type Lane,
 } from "@/lib/megamind";
+import { AGENT_TEXT_LADDER, TEXT_LADDER, runWithTextModel } from "@/lib/model-router";
 
 const MAX_AGENT_ROUNDS = 5;
 
@@ -67,9 +66,9 @@ export async function POST(request: Request): Promise<NextResponse> {
   const forced = body.lane;
   const { lane, reason, routedBy } = forced ? { lane: forced, reason: "forced by caller", routedBy: "forced" } : pickLane(text);
   const activeLane: Exclude<Lane, "live"> = lane === "fast" ? "fast" : "agent";
-  const model = activeLane === "fast" ? FAST_MODEL : AGENT_MODEL;
+  const ladder = activeLane === "fast" ? TEXT_LADDER : AGENT_TEXT_LADDER;
 
-  addEvent(store, "system", "megamind_route", `"${text.slice(0, 80)}" -> ${activeLane} (${model}) via ${routedBy}: ${reason}`);
+  addEvent(store, "system", "megamind_route", `"${text.slice(0, 80)}" -> ${activeLane} (ladder: ${ladder.map((m) => m.model).join(", ")}) via ${routedBy}: ${reason}`);
 
   const record = (role: "user" | "nyra", msg: string, usedModel: string) =>
     recordTurn(store, { ts: new Date().toISOString(), role, lane: activeLane, model: usedModel, text: msg });
@@ -84,37 +83,50 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     let reply: string;
     const toolsUsed: string[] = [];
+    let usedModel = ladder[0]?.model ?? "gemini-3.6-flash";
+    const fallbackTrail: string[] = [];
 
     if (activeLane === "fast") {
-      const resp = await ai.models.generateContent({
-        model,
-        contents,
-        config: { systemInstruction: AGENT_SYSTEM_INSTRUCTION, temperature: 0.8 },
-      });
-      reply = extractText(resp);
+      // FAST lane: direct answer. The router walks the text ladder, cooling
+      // down any model that throws rate/quota errors and falling to the next.
+      const run = await runWithTextModel(ladder, (m) =>
+        ai.models.generateContent({
+          model: m,
+          contents,
+          config: { systemInstruction: AGENT_SYSTEM_INSTRUCTION, temperature: 0.8 },
+        }),
+      );
+      usedModel = run.model;
+      fallbackTrail.push(...run.fallbacks);
+      reply = extractText(run.value);
     } else {
       // AGENT lane: function-calling loop with full server access. Google
       // Search grounding rides along for open-internet questions; if this
       // model+key combination rejects the combination, retry without it.
+      // EVERY round goes through the router, so a mid-loop 429 switches
+      // models instead of dropping the conversation.
       const tools = [...agentToolDeclarations(), { googleSearch: {} }];
-      let loopContents: Content[] = [...contents];
+      const loopContents: Content[] = [...contents];
       reply = "";
       for (let round = 0; round < MAX_AGENT_ROUNDS; round += 1) {
-        let resp;
-        try {
-          resp = await ai.models.generateContent({ model, contents: loopContents, config: { systemInstruction: AGENT_SYSTEM_INSTRUCTION, tools, temperature: 0.6 } });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (tools.length > 1 && (msg.includes("Search") || msg.includes("tool"))) {
-            resp = await ai.models.generateContent({
-              model,
-              contents: loopContents,
-              config: { systemInstruction: AGENT_SYSTEM_INSTRUCTION, tools: agentToolDeclarations(), temperature: 0.6 },
-            });
-          } else {
+        const run = await runWithTextModel(ladder, async (m) => {
+          try {
+            return await ai.models.generateContent({ model: m, contents: loopContents, config: { systemInstruction: AGENT_SYSTEM_INSTRUCTION, tools, temperature: 0.6 } });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (tools.length > 1 && (msg.includes("Search") || msg.includes("tool"))) {
+              return ai.models.generateContent({
+                model: m,
+                contents: loopContents,
+                config: { systemInstruction: AGENT_SYSTEM_INSTRUCTION, tools: agentToolDeclarations(), temperature: 0.6 },
+              });
+            }
             throw err;
           }
-        }
+        });
+        usedModel = run.model;
+        if (run.fallbacks.length) fallbackTrail.push(...run.fallbacks);
+        const resp = run.value;
         const calls = resp.functionCalls ?? [];
         if (!calls.length) {
           reply = extractText(resp);
@@ -135,21 +147,22 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     if (!reply) reply = "Hmm, my mind went blank on that one. Ask me again?";
-    record("user", text, model);
-    record("nyra", reply, model);
-    addEvent(store, "system", "megamind_reply", `${activeLane}/${model}: ${reply.slice(0, 160)}`);
+    record("user", text, usedModel);
+    record("nyra", reply, usedModel);
+    addEvent(store, "system", "megamind_reply", `${activeLane}/${usedModel}${fallbackTrail.length ? ` (after ${fallbackTrail.join(", ")})` : ""}: ${reply.slice(0, 160)}`);
 
     return NextResponse.json({
       lane: activeLane,
       livePreferred: lane === "live",
       routerReason: reason,
-      model,
+      model: usedModel,
+      fallbacks: fallbackTrail,
       toolsUsed,
       reply,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    addEvent(store, "system", "megamind_error", `${activeLane}/${model} failed: ${message}`, "warning");
-    return NextResponse.json({ error: `mega-mind ${activeLane} lane failed: ${message}`, lane: activeLane, model }, { status: 502 });
+    addEvent(store, "system", "megamind_error", `${activeLane} ladder exhausted: ${message}`, "warning");
+    return NextResponse.json({ error: `mega-mind ${activeLane} lane failed: ${message}`, lane: activeLane }, { status: 502 });
   }
 }

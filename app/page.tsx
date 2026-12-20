@@ -75,6 +75,7 @@ export default function HarnessPage() {
   const liveRef = useRef<NyraLive | null>(null);
   const fpsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const visionHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const watchmanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sosTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
@@ -215,6 +216,10 @@ export default function HarnessPage() {
       clearInterval(visionHeartbeatRef.current);
       visionHeartbeatRef.current = null;
     }
+    if (watchmanTimerRef.current) {
+      clearInterval(watchmanTimerRef.current);
+      watchmanTimerRef.current = null;
+    }
     if (sosTimerRef.current) {
       clearInterval(sosTimerRef.current);
       sosTimerRef.current = null;
@@ -265,13 +270,13 @@ export default function HarnessPage() {
       await live.connect();
       setSessionStart(Date.now());
 
-      // 3) FULL-TIME video feed, env-tuned (NEXT_PUBLIC_VISION_FPS,
-      // NEXT_PUBLIC_VISION_RESOLUTION). Default 1 fps fits the free tier's
-      // 65K TPM budget together with proactiveVideo; with billing on set
-      // NEXT_PUBLIC_VISION_FPS=4 for the max configuration. Frames downscale
-      // to 1280 px for upload; look_around bursts stay full-resolution.
+      // 3) FULL-TIME video feed to the Live session, env-tuned
+      // (NEXT_PUBLIC_VISION_FPS, NEXT_PUBLIC_VISION_RESOLUTION). Default 2 fps
+      // MEDIUM rides the 1M TPM budget of the primary Live model (2.5 Flash
+      // Native Audio Dialog). Frames downscale to 1280 px for upload;
+      // look_around bursts stay full-resolution.
       let framesSent = 0;
-      const visionFps = Math.max(1, Number(process.env.NEXT_PUBLIC_VISION_FPS ?? 1));
+      const visionFps = Math.max(1, Number(process.env.NEXT_PUBLIC_VISION_FPS ?? 2));
       fpsTimerRef.current = setInterval(() => {
         const src = sourceRef.current;
         const f = src?.captureFrame(1280);
@@ -286,6 +291,35 @@ export default function HarnessPage() {
         else logRow("vision", "feed_health", "warning: NO frames captured in the last 30 s — camera blocked or tab hidden?", undefined);
         framesSent = 0;
       }, 30_000);
+
+      // 3b) MEGAMIND BURST: every 2.5 s a full-resolution frame goes to the
+      // watchman (megamind vision ladder). The megamind decides whether what
+      // it sees deserves Nyra's voice RIGHT NOW — a wave, medicine held up, a
+      // fall, someone entering — and speaks through the live session itself.
+      // This is Nyra noticing the world without being asked.
+      let burstBusy = false;
+      watchmanTimerRef.current = setInterval(async () => {
+        if (burstBusy) return;
+        burstBusy = true;
+        try {
+          const f = sourceRef.current?.captureFrame();
+          if (!f) return;
+          const res = await fetch("/api/watchman", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ frame: f }),
+          });
+          const data = (await res.json().catch(() => null)) as { speak?: boolean; line?: string; model?: string } | null;
+          if (data?.speak && data.line) {
+            logRow("vision", "megamind_cue", `${data.model ?? "megamind"}: ${data.line}`);
+            liveRef.current?.sendDirective(data.line);
+          }
+        } catch {
+          /* network hiccup — the next burst retries on its own */
+        } finally {
+          burstBusy = false;
+        }
+      }, 2500);
 
       // 4) SOS cancel-window ticker
       sosTimerRef.current = setInterval(() => setSosWindow(Boolean(sosRef.current?.cancelOpen())), 1000);

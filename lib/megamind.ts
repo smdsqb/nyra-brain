@@ -1,18 +1,22 @@
 /**
  * lib/megamind.ts — THE MEGA MIND: one identity ("Nyra"), several model lanes.
  *
- * Gemini Live (gemini-live-1) is expensive and hard-capped on the free tier
- * (5 RPM / 65K TPM / 20 sessions/day — measured on the user's key), so it is
- * reserved for the lanes only it can serve: live camera, live location,
- * continuous voice presence. Everything else goes to free-tier models:
+ * VOICE + EYES: the Live ladder (2.5 Flash Native Audio Dialog — UNLIMITED
+ * sessions/day and a 1M TPM budget — then 3 Flash Live / 3.8 Live / Live 1)
+ * serves the live camera, live location and continuous voice presence.
  *
- *   live  — Gemini Live API (ephemeral token, browser WebSocket). Camera,
- *           surroundings, SOS/verification voice flow.
- *   agent — AGENT_MODEL function-calling loop with FULL server-side access:
- *           directions, transit, notifications, memory + Google Search
- *           grounding for internet access.
- *   fast  — FAST_MODEL (gemini-2.5-flash-lite) direct answer for generic
- *           questions ("what's today's date", small talk, definitions).
+ * EVERYTHING ELSE runs through the model ladder (lib/model-router.ts), which
+ * rotates across EVERY text model on the key — 3.6/3.8 Flash, Helium,
+ * Hydrogen, flash-lites, Gemma 4 — cooling down any model that hits a rate
+ * or quota error and falling to the next within the same request:
+ *
+ *   agent — function-calling loop with FULL server-side access: directions,
+ *           transit, notifications, memory + Google Search grounding.
+ *   fast  — direct answer for generic questions ("what's today's date",
+ *           small talk, definitions).
+ *   watch — the WATCHMAN (lib/watchman.ts): the browser bursts a camera
+ *           frame every 2.5 s and a vision-capable model decides whether
+ *           Nyra should speak about what she sees right now.
  *
  * The conductor keeps one shared conversation memory so every lane sees the
  * same context — Nyra sounds like one person, whichever model answers.
@@ -29,9 +33,9 @@ export const TTS_MODEL = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-2.5-fla
 export const TTS_VOICE = process.env.GEMINI_TTS_VOICE?.trim() || "Kore"; // matches the Live voice
 
 export const LANE_MODEL_LABEL: Record<Lane, string> = {
-  live: "gemini-live-1 (Live API)",
-  agent: `${AGENT_MODEL} (agent lane: tools + internet)`,
-  fast: `${FAST_MODEL} (fast lane: free, no tools)`,
+  live: "Live ladder (2.5 native audio -> 3 Flash Live -> 3.8 Live -> Live 1)",
+  agent: "agent ladder (flash models, tools + internet)",
+  fast: "fast ladder (all text models, no tools)",
 };
 
 // ---------------------------------------------------------------------------

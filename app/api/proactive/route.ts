@@ -13,7 +13,8 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { FAST_MODEL, conductorContext } from "@/lib/megamind";
+import { conductorContext } from "@/lib/megamind";
+import { TEXT_LADDER, runWithTextModel } from "@/lib/model-router";
 import { PROACTIVE_INSTRUCTION } from "@/lib/prompts";
 
 export const runtime = "nodejs";
@@ -79,29 +80,32 @@ export async function POST(): Promise<NextResponse> {
 
   const ai = new GoogleGenAI({ apiKey });
   try {
-    const resp = await ai.models.generateContent({
-      model: FAST_MODEL,
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: `${conductorContext(store, "fast", now)}\n\nSituation you noticed: ${situation.summary}\n\nCompose what you say now (or SKIP if the user should not be disturbed).`,
-            },
-          ],
-        },
-      ],
-      config: { systemInstruction: PROACTIVE_INSTRUCTION, temperature: 0.9 },
-    });
-    const raw = (resp.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
+    const run = await runWithTextModel(TEXT_LADDER, (fastModel) =>
+      ai.models.generateContent({
+        model: fastModel,
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `${conductorContext(store, "fast", now)}\n\nSituation you noticed: ${situation.summary}\n\nCompose what you say now (or SKIP if the user should not be disturbed).`,
+              },
+            ],
+          },
+        ],
+        config: { systemInstruction: PROACTIVE_INSTRUCTION, temperature: 0.9 },
+      }),
+    );
+    const usedModel = run.model;
+    const raw = (run.value.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("").trim();
     if (!raw || /^SKIP$/i.test(raw)) {
       addEvent(store, "system", "proactive_skip", situation.summary);
       return NextResponse.json({ nudge: null, reason: "model chose silence", situation: situation.summary });
     }
     const nudge = raw.replace(/^["']|["']$/g, "");
-    store.conversation.push({ ts: now.toISOString(), role: "nyra", lane: "fast", model: FAST_MODEL, text: `[proactive] ${nudge}` });
-    addEvent(store, "system", "proactive_nudge", nudge);
-    return NextResponse.json({ nudge, situation: situation.summary, model: FAST_MODEL });
+    store.conversation.push({ ts: now.toISOString(), role: "nyra", lane: "fast", model: usedModel, text: `[proactive] ${nudge}` });
+    addEvent(store, "system", "proactive_nudge", `${nudge} (${usedModel})`);
+    return NextResponse.json({ nudge, situation: situation.summary, model: usedModel });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     addEvent(store, "system", "proactive_error", message, "warning");
