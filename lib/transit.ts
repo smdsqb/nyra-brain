@@ -336,8 +336,9 @@ export interface ThirdPartyDeparture {
 export function formatThirdPartyDepartures(stopName: string, deps: ThirdPartyDeparture[], now = Date.now(), preferredLine?: string | null): string {
   const HORIZON_MS = 12 * 60 * 60 * 1000;
   const rows: string[] = [];
-  const wanted = preferredLine ?? null;
+  const wanted = preferredLine?.toLowerCase().replace(/\s/g, "") ?? null;
   const seen = new Set<string>();
+  let matchedWanted = false;
   for (const d of deps) {
     if (rows.length >= 4) break;
     const ms = d.time ? Date.parse(d.time) : NaN;
@@ -349,12 +350,16 @@ export function formatThirdPartyDepartures(stopName: string, deps: ThirdPartyDep
     const when = m <= 90 ? `in ${m} min` : `at ${new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
     const row = `${d.mode} ${d.line}${d.headsign ? ` to ${d.headsign}` : ""}: ${when}${d.platform ? `, platform ${d.platform}` : ""}`;
     // The route the user asked for floats to the front; everything else follows.
-    if (wanted && d.line.toLowerCase().replace(/\s/g, "") === wanted.replace(/\s/g, "")) rows.unshift(row);
-    else rows.push(row);
+    if (wanted && d.line.toLowerCase().replace(/\s/g, "") === wanted) {
+      rows.unshift(row);
+      matchedWanted = true;
+    } else {
+      rows.push(row);
+    }
   }
   if (rows.length === 0) return `No upcoming departures found for ${stopName} in the next 12 hours.`;
-  const note = wanted && !rows.some((r) => r.toLowerCase().includes(` ${wanted}`) || r.toLowerCase().endsWith(` ${wanted}`))
-    ? ` Route ${wanted} is not at this stop within the next hour — here is what leaves instead.`
+  const note = wanted && !matchedWanted
+    ? ` Route ${preferredLine} is not at this stop within the next hour — here is what leaves instead.`
     : "";
   return `At ${stopName}: ${rows.slice(0, 4).join("; ")}.${note}`;
 }
