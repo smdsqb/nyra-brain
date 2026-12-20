@@ -28,7 +28,7 @@ export interface TransitResult {
   raw?: unknown;
 }
 
-import { geocodeText, hereDepartures, parseTransitQuery, resolveStopAnchor, routesApiTransit, transitlandDepartures, transitlandRouting } from "./transit";
+import { geocodeText, hereDepartures, parseTransitQuery, preferredLineFromQuery, resolveStopAnchor, routesApiTransit, transitlandDepartures, transitlandRouting } from "./transit";
 
 export { parseTransitQuery };
 
@@ -335,16 +335,17 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
   // so it only appears on this branch.
   // ------------------------------------------------------------------
   if (!to) {
+    const linePref = preferredLineFromQuery(query);
     const loc = await resolveStopAnchor(from ?? query, origin ?? null, notes, mapsKey);
     if (loc) {
-      const tl = await transitlandDepartures(loc.anchor, loc.stopText, notes);
+      const tl = await transitlandDepartures(loc.anchor, loc.stopText, notes, linePref);
       if (tl) {
         return { live: true, source: "Transitland v2 (real-time)", answer: tl, raw: notes.slice() };
       }
     }
     const anchor = origin ?? loc?.anchor ?? null;
     if (anchor) {
-      const here = await hereDepartures(anchor, from ?? query, notes);
+      const here = await hereDepartures(anchor, from ?? query, notes, linePref);
       if (here) {
         return { live: true, source: "HERE Public Transit (real-time)", answer: here, raw: notes.slice() };
       }

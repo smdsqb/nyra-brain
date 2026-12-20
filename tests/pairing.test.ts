@@ -181,6 +181,32 @@ describe("transit query parser", () => {
     assert.equal(transitlandGtfsToIso("09:05:00", "2026-12-20", undefined), null);
   });
 
+  it("timings-for asks parse as DEPARTURES, not journeys to a fake destination", async () => {
+    const { parseTransitQuery, preferredLineFromQuery } = await import("../lib/transit");
+    assert.deepEqual(parseTransitQuery("train timings for Caldecott station"), { from: "Caldecott station", to: null });
+    assert.deepEqual(parseTransitQuery("bus times at Serangoon interchange"), { from: "Serangoon interchange", to: null });
+    assert.deepEqual(parseTransitQuery("trains from Bath"), { from: "Bath", to: null }, "plain from-rule untouched");
+    assert.deepEqual(parseTransitQuery("from Tampines East Station Exit A to Avila Gardens").to, "Avila Gardens", "journeys still win");
+    assert.equal(preferredLineFromQuery("bus 4 from Avila Gardens"), "4");
+    assert.equal(preferredLineFromQuery("service 962A timings"), "962a");
+    assert.equal(preferredLineFromQuery("trains from Bath"), null);
+  });
+
+  it("preferred route floats to the front; absent route is said honestly", async () => {
+    const { formatThirdPartyDepartures } = await import("../lib/transit");
+    const now = Date.parse("2026-12-20T05:30:00Z");
+    const deps = [
+      { mode: "transit", line: "29", headsign: "Changi Village Rd", time: "2026-12-20T05:36:00Z", platform: null },
+      { mode: "transit", line: "4", headsign: "HarbourFront", time: "2026-12-20T05:44:00Z", platform: "B2" },
+    ];
+    const text = formatThirdPartyDepartures("Avila Gardens", deps, now, "4");
+    assert.match(text, /^At Avila Gardens: transit 4 to HarbourFront/, "asked route leads");
+    const absent = formatThirdPartyDepartures("Bef Jln Mariam", [
+      { mode: "transit", line: "29", headsign: "Changi Village Rd", time: "2026-12-20T05:36:00Z", platform: null },
+    ], now, "4");
+    assert.match(absent, /Route 4 is not at this stop within the next hour/);
+  });
+
   it("detectTravelMode reads the phrasing", async () => {
     const { detectTravelMode } = await import("../lib/maps");
     assert.equal(detectTravelMode("walk me to the pharmacy"), "WALK");

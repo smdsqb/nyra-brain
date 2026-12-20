@@ -35,9 +35,19 @@ export function parseTransitQuery(query: string): ParsedTransitQuery {
   const t = query.trim();
   const m = /\bfrom\s+(.+?)\s+(?:to|till|until)\s+(.+)$/i.exec(t);
   if (m?.[1] && m[2]) return { from: m[1].trim(), to: m[2].trim() };
+  // "train timings for Caldecott station" is a DEPARTURES ask, not a journey
+  // to a place called "train timings for..." — the prod log showed the whole
+  // sentence geocoded as a destination and dying there.
+  const dep = /\b(?:timings?|times|schedule|departures?)\b\s*(?:buses|trains?|metros?|tubes?|ferries|services?)?\s*(?:for|at|from|of)\s+(.+)$/i.exec(t);
+  if (dep?.[1]) return { from: dep[1].trim(), to: null };
   const m2 = /\bfrom\s+(.+)$/i.exec(t);
   if (m2?.[1]) return { from: m2[1].trim(), to: null };
   return { from: null, to: t };
+}
+
+/** "bus 4 from Avila Gardens" -> "4"; route-less queries -> null. */
+export function preferredLineFromQuery(query: string): string | null {
+  return /(?:bus|route|line|svc|service|no\.?|number)\s*#?\s*(\d{1,4}[a-z]?)\b/i.exec(query)?.[1]?.toLowerCase() ?? null;
 }
 
 /**
@@ -323,9 +333,10 @@ export interface ThirdPartyDeparture {
   platform: string | null;
 }
 
-export function formatThirdPartyDepartures(stopName: string, deps: ThirdPartyDeparture[], now = Date.now()): string {
+export function formatThirdPartyDepartures(stopName: string, deps: ThirdPartyDeparture[], now = Date.now(), preferredLine?: string | null): string {
   const HORIZON_MS = 12 * 60 * 60 * 1000;
   const rows: string[] = [];
+  const wanted = preferredLine ?? null;
   const seen = new Set<string>();
   for (const d of deps) {
     if (rows.length >= 4) break;
@@ -336,10 +347,16 @@ export function formatThirdPartyDepartures(stopName: string, deps: ThirdPartyDep
     seen.add(key);
     const m = Math.max(0, Math.round((ms - now) / 60000));
     const when = m <= 90 ? `in ${m} min` : `at ${new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-    rows.push(`${d.mode} ${d.line}${d.headsign ? ` to ${d.headsign}` : ""}: ${when}${d.platform ? `, platform ${d.platform}` : ""}`);
+    const row = `${d.mode} ${d.line}${d.headsign ? ` to ${d.headsign}` : ""}: ${when}${d.platform ? `, platform ${d.platform}` : ""}`;
+    // The route the user asked for floats to the front; everything else follows.
+    if (wanted && d.line.toLowerCase().replace(/\s/g, "") === wanted.replace(/\s/g, "")) rows.unshift(row);
+    else rows.push(row);
   }
   if (rows.length === 0) return `No upcoming departures found for ${stopName} in the next 12 hours.`;
-  return `At ${stopName}: ${rows.join("; ")}.`;
+  const note = wanted && !rows.some((r) => r.toLowerCase().includes(` ${wanted}`) || r.toLowerCase().endsWith(` ${wanted}`))
+    ? ` Route ${wanted} is not at this stop within the next hour — here is what leaves instead.`
+    : "";
+  return `At ${stopName}: ${rows.slice(0, 4).join("; ")}.${note}`;
 }
 
 interface HereDeparturesResponse {
@@ -487,6 +504,7 @@ export async function transitlandDepartures(
   anchor: GeoPoint,
   stopText: string,
   notes: string[],
+  preferredLine?: string | null,
 ): Promise<string | null> {
   const tlKey = process.env.TRANSITLAND_API_KEY?.trim();
   if (!tlKey) {
@@ -516,7 +534,7 @@ export async function transitlandDepartures(
       notes.push(`transitland departures: HTTP ${depRes.status} ${JSON.stringify(depJson).slice(0, 120)}`);
       return null;
     }
-    const text = formatThirdPartyDepartures(stop.stop_name ?? stopText, parseTransitlandDepartures(depJson));
+    const text = formatThirdPartyDepartures(stop.stop_name ?? stopText, parseTransitlandDepartures(depJson), Date.now(), preferredLine);
     if (!text.startsWith("No upcoming")) return text;
     notes.push(`transitland: stop "${stop.stop_name ?? stop.onestop_id}" answered but nothing departs within 12 h`);
   } catch (err) {
@@ -626,6 +644,7 @@ export async function hereDepartures(
   anchor: GeoPoint,
   stopText: string,
   notes: string[],
+  preferredLine?: string | null,
 ): Promise<string | null> {
   const hereKey = process.env.HERE_API_KEY?.trim();
   if (!hereKey) {
@@ -641,7 +660,7 @@ export async function hereDepartures(
       return null;
     }
     const placeName = json.places?.[0]?.place?.name ?? stopText;
-    const text = formatThirdPartyDepartures(placeName, parseHereDepartures(json));
+    const text = formatThirdPartyDepartures(placeName, parseHereDepartures(json), Date.now(), preferredLine);
     if (!text.startsWith("No upcoming")) return text;
     notes.push("HERE: answered but nothing departs within 12 h");
   } catch (err) {
