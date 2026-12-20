@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ModelEntry, resetRouterForTests, runWithTextModel } from "../lib/model-router";
-import { parseWatchmanVerdict, resetWatchmanForTests, watchmanLook, WATCHMAN_CUE_GAP_MS } from "../lib/watchman";
+import { parseWatchmanVerdict, resetWatchmanForTests, setWatchmanLastCueForTests, WATCHMAN_ANY_CUE_GAP_MS, watchmanLook, WATCHMAN_CUE_GAP_MS } from "../lib/watchman";
 import { freshStore, hydrateStore, serializeStore } from "../lib/store";
 import { orderLiveCandidates, orderTextCandidates, textModelTier } from "../lib/live-models";
 
@@ -80,7 +80,7 @@ describe("watchman verdict", () => {
 });
 
 describe("watchman pass", () => {
-  it("speaks on every NEW cue; only a verbatim repeat within the gap is held back", async () => {
+  it("no barrage: ANY cue within 25 s of the last is held back; verbatims within 10 s too", async () => {
     resetWatchmanForTests();
     const store = freshStore();
     const lines = ["Is that the nurse at the door?", "Nice wave! I see you!", "Another smile — wonderful."];
@@ -88,12 +88,21 @@ describe("watchman pass", () => {
     const transport = async () => JSON.stringify({ speak: true, line: lines[Math.min(i++, lines.length - 1)] });
     const first = await watchmanLook(store, "f", transport);
     assert.equal(first.suppressedByGap, false);
-    const second = await watchmanLook(store, "f", transport); // DIFFERENT line within the gap -> speaks
-    assert.equal(second.suppressedByGap, false, "a new moment must never be suppressed");
-    i -= 1; // repeat the same line as `second`
+    // DIFFERENT line but only milliseconds later: still held back — this is
+    // the barrage fix (two "Hello there!" cues fired 8 s apart in the log).
+    const second = await watchmanLook(store, "f", transport);
+    assert.equal(second.suppressedByGap, true, "a second cue within 25 s must not barrage");
+    // After the 25 s any-cue gap a fresh moment speaks again...
+    setWatchmanLastCueForTests(Date.now() - 26_000);
     const third = await watchmanLook(store, "f", transport);
-    assert.equal(third.suppressedByGap, true, "verbatim repeat within the gap is held back");
-    assert.equal(WATCHMAN_CUE_GAP_MS, 10_000, "gap is 10 s, not the old 45 s");
+    assert.equal(third.suppressedByGap, false, "a fresh moment after the gap speaks");
+    // ...but a verbatim repeat of it within the 10 s identical-gap is held.
+    i -= 1;
+    setWatchmanLastCueForTests(Date.now() - 5_000);
+    const fourth = await watchmanLook(store, "f", transport);
+    assert.equal(fourth.suppressedByGap, true, "verbatim repeat within 10 s is held back");
+    assert.equal(WATCHMAN_CUE_GAP_MS, 10_000);
+    assert.equal(WATCHMAN_ANY_CUE_GAP_MS, 25_000);
   });
 
   it("an unparseable reply cools that model and the ladder falls through", async () => {

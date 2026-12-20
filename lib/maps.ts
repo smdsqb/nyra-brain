@@ -229,17 +229,44 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
     return { live: false, source: "none", answer: null, note: notes.join("; ") };
   }
   const { from, to } = parseTransitQuery(query);
-  const originWp = { coords: origin ?? null, text: from ?? to };
-  if (!originWp.coords && !from) {
-    notes.push("no origin: no device location and no 'from X' in the query — ask the user where they start from");
-    return { live: false, source: "google-routes-api", answer: null, note: notes.join("; ") };
+  if (!to) {
+    // Departures-style ask ("trains from Bath") has no destination: transit
+    // routing is impossible, so Google Routes is skipped with an honest note.
+    notes.push("no destination in the query — Google Routes plans journeys, not stop departures");
+    return lastResortTransitAnswer(notes, from);
   }
-  const geoOrigin = originWp.coords ? null : await geocodeText(from ?? "", mapsKey);
+  // The explicitly stated "from" wins over the device origin (same rule as
+  // TransitApp above): "from Caldecott" must not start from where the phone is.
+  let originPoint = origin ?? null;
+  if (from) {
+    const geoFrom = await geocodeText(from, mapsKey);
+    if (geoFrom) originPoint = geoFrom;
+  }
+  if (!originPoint && !from) {
+    notes.push("no origin: no device location and no 'from X' in the query — ask the user where they start from");
+    return lastResortTransitAnswer(notes, from);
+  }
   const geoDest = await geocodeText(to, mapsKey);
-  const res = await routesApiTransit(mapsKey, { coords: originWp.coords ?? geoOrigin, text: from ?? to }, { coords: geoDest, text: to });
+  const res = await routesApiTransit(mapsKey, { coords: originPoint, text: from ?? "" }, { coords: geoDest, text: to });
   if (res.answer) {
     return { live: true, source: `Google Routes API (new) — ${res.note}`, answer: res.answer };
   }
   notes.push(res.note);
-  return { live: false, source: "google-routes-api", answer: null, note: notes.join("; ") };
+  return lastResortTransitAnswer(notes, from);
+}
+
+/**
+ * LAST RESORT — never dead-end on the user. Every layer failed; return a calm
+ * honest answer she can speak, instead of an empty failure. No invented data,
+ * no invented phone numbers: just what happened and what to do next.
+ */
+function lastResortTransitAnswer(notes: string[], from: string | null): TransitResult {
+  return {
+    live: false,
+    source: "none",
+    answer:
+      "I could not get live travel times for that journey just now — my transport feeds did not answer. " +
+      "The quickest check is the operator's app or Google Maps, or ask me again in a little while and I will try once more.",
+    note: notes.join("; "),
+  };
 }

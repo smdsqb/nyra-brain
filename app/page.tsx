@@ -145,12 +145,16 @@ export default function HarnessPage() {
   }
 
   // ---- transcript flush at end of each model turn ----
+  /** Last time the USER acted (typed or spoke) — proactive cues hold back for 15 s after. */
+  const lastUserInteractionAt = useRef(0);
+
   const flushTurn = useCallback(() => {
     const live = liveRef.current;
     if (!live) return;
     const userText = live.userBuf.trim();
     const nyraText = live.nyraBuf.trim();
     if (userText) {
+      lastUserInteractionAt.current = Date.now();
       setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role: "user", text: userText }]);
       const lang = detectLanguage(userText);
       setLanguage(lang);
@@ -177,6 +181,7 @@ export default function HarnessPage() {
   // ---------------------------------------------------------------------------
 
   const sendToAgent = useCallback(async (text: string) => {
+    lastUserInteractionAt.current = Date.now();
     setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role: "user", text: `${text} (typed)` }]);
     try {
       const origin = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
@@ -326,11 +331,23 @@ export default function HarnessPage() {
           return true; // diff failure must never suppress the megamind
         }
       };
+      // Proactive cues must never arrive STALE: the user's complaint was
+      // waving, then typing, getting the typed reply — and THEN hearing about
+      // the wave. So a cue is injected only when all of these hold:
+      //   - the user has NOT interacted (typed or spoken) in the last 15 s
+      //   - the last cue was injected at least 45 s ago
+      //   - the vision verdict arrived while still fresh (< 9 s round trip)
+      //   - the line differs from the one just spoken
       let burstBusy = false;
+      let lastCueInjectedAt = 0;
+      let lastCueLine = "";
       watchmanTimerRef.current = setInterval(async () => {
         if (burstBusy) return;
         burstBusy = true;
         try {
+          const burstStart = Date.now();
+          if (burstStart - lastUserInteractionAt.current < 15_000) return;
+          if (burstStart - lastCueInjectedAt < 45_000) return;
           const changed = sceneChanged();
           if (!changed && Date.now() - lastBurstAt < 30_000) return; // static scene — free
           lastBurstAt = Date.now();
@@ -342,10 +359,14 @@ export default function HarnessPage() {
             body: JSON.stringify({ frame: f }),
           });
           const data = (await res.json().catch(() => null)) as { speak?: boolean; line?: string; model?: string } | null;
-          if (data?.speak && data.line) {
-            logRow("vision", "megamind_cue", `${data.model ?? "megamind"}: ${data.line}`);
-            liveRef.current?.sendDirective(data.line);
-          }
+          if (!data?.speak || !data.line) return;
+          if (Date.now() - lastUserInteractionAt.current < 15_000) return; // interaction began mid-burst
+          if (Date.now() - burstStart > 9_000) return; // verdict arrived stale — the moment passed
+          if (data.line.slice(0, 40) === lastCueLine.slice(0, 40)) return;
+          lastCueInjectedAt = Date.now();
+          lastCueLine = data.line;
+          logRow("vision", "megamind_cue", `${data.model ?? "megamind"}: ${data.line}`);
+          liveRef.current?.sendDirective(data.line);
         } catch {
           /* network hiccup — the next burst retries on its own */
         } finally {

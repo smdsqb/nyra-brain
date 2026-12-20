@@ -13,14 +13,27 @@
 import { isQuotaError, resolveLadder, runWithTextModel } from "./model-router";
 import type { NyraStore } from "./store";
 
-/** Minimum gap between two IDENTICAL spoken cues — new moments always speak. */
+/** Minimum gap between two IDENTICAL spoken cues — new moments still speak. */
 export const WATCHMAN_CUE_GAP_MS = 10_000;
+/**
+ * Minimum gap between ANY two spoken cues. Without this the watchman fired
+ * "Hello there!" reactions 8 s apart (12:44:57 and 12:45:05 in the user's
+ * log) — a barrage of near-duplicate hellos that then also spoke LATE, after
+ * the user's own typed exchange. Fresh moments still speak, just not in a
+ * rapid-fire barrage.
+ */
+export const WATCHMAN_ANY_CUE_GAP_MS = 25_000;
 let lastCueAt = 0;
 let lastCueLine = "";
 
 export function resetWatchmanForTests(): void {
   lastCueAt = 0;
   lastCueLine = "";
+}
+
+/** Test hook: pretend the last cue was spoken at `ts` (lets tests skip the 25 s gap). */
+export function setWatchmanLastCueForTests(ts: number): void {
+  lastCueAt = ts;
 }
 
 export interface WatchmanVerdict {
@@ -152,6 +165,8 @@ export async function watchmanLook(
     const duplicate = normalizeLine(run.value.line) === normalizeLine(lastCueLine);
     if (duplicate && watchmanCoolingDown(now)) {
       suppressedByGap = true; // same words within 10 s — hold it back
+    } else if (now - lastCueAt < WATCHMAN_ANY_CUE_GAP_MS) {
+      suppressedByGap = true; // ANY cue was spoken < 25 s ago — never barrage
     } else {
       lastCueAt = now;
       lastCueLine = run.value.line;

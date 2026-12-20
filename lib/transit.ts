@@ -17,11 +17,43 @@ export interface GeoPoint {
   lng: number;
 }
 
-/** Parse "… from A to B" out of a natural transit question. */
-export function parseTransitQuery(query: string): { from: string | null; to: string } {
-  const m = /\bfrom\s+(.+?)\s+(?:to|till|until)\s+(.+)$/i.exec(query.trim());
-  if (m && m[1] && m[2]) return { from: m[1].trim(), to: m[2].trim() };
-  return { from: null, to: query.trim() };
+export interface ParsedTransitQuery {
+  from: string | null;
+  /** null for departures-style asks ("trains from Bath") — no destination named. */
+  to: string | null;
+}
+
+/**
+ * Parse a natural transit question.
+ *   "trains from Oxford to Bath"    -> { from: "Oxford",   to: "Bath" }
+ *   "trains from Bath"              -> { from: "Bath",     to: null }  (departures at Bath)
+ *   "when is my bus coming"         -> { from: null,       to: "when is my bus coming" }
+ * The "from X" case without a "to" was previously dropped, so the WHOLE
+ * phrase went hunting for a stop literally named "trains from Bath".
+ */
+export function parseTransitQuery(query: string): ParsedTransitQuery {
+  const t = query.trim();
+  const m = /\bfrom\s+(.+?)\s+(?:to|till|until)\s+(.+)$/i.exec(t);
+  if (m?.[1] && m[2]) return { from: m[1].trim(), to: m[2].trim() };
+  const m2 = /\bfrom\s+(.+)$/i.exec(t);
+  if (m2?.[1]) return { from: m2[1].trim(), to: null };
+  return { from: null, to: t };
+}
+
+/**
+ * Strip question/mode filler so a stop SEARCH matches what humans mean:
+ * "trains from Bath" -> "Bath", "next buses from Oxford station" ->
+ * "Oxford station" (station words are KEPT — they are real stop names).
+ */
+export function cleanStopQuery(text: string): string {
+  const cleaned = text
+    .replace(/\b(when|what|where)('s| is| are| do| does)?\b/gi, " ")
+    .replace(/\b(next|upcoming|soon|today|now|please|coming|coming|arriving|arrive|leaving|leave|departing|depart|due|time|times|schedule|my|the|a|an|of)\b/gi, " ")
+    .replace(/\b(trains?|buses|bus|coaches?|metros?|tube|underground|trams?|ferries|ferry|transit|services?)\b/gi, " ")
+    .replace(/\bfrom\b/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned || text.trim();
 }
 
 export interface TransitOpts {
@@ -296,9 +328,12 @@ export function formatPlan(it: TaPlanItinerary, now = Date.now()): string {
 
 /** Journey "from X to Y": resolve ends as stops first (search), fall back to geocoded coords. */
 async function transitAppPlan(opts: TransitOpts, from: string, to: string, notes: string[]): Promise<string | null> {
-  // Geocode each end independently — an anchor from the origin is wrong for
-  // finding the destination's stops.
-  const fromCoords = opts.origin ?? (await geocodeText(from, opts.mapsKey));
+  // Geocode each end independently. The EXPLICIT "from" in the user's words
+  // always beats the device origin: the user saying "from Caldecott to
+  // Tampines East" while the device is in Oxford must plan from Caldecott
+  // (Singapore), not from Oxford. Device origin is only a fallback when the
+  // stated origin cannot be geocoded.
+  const fromCoords = (await geocodeText(from, opts.mapsKey)) ?? opts.origin ?? null;
   const [fromStop, toStop] = await Promise.all([
     searchStops(opts, from, fromCoords).catch((err) => {
       // A rate limit must trip the breaker, not be swallowed as a search miss.
@@ -350,12 +385,16 @@ async function transitAppPlan(opts: TransitOpts, from: string, to: string, notes
 
 /** Departures-only query ("when is the next bus"): search the stop, read live departures. */
 async function transitAppDepartures(opts: TransitOpts, query: string, notes: string[]): Promise<string | null> {
-  const anchor = opts.origin ?? (await geocodeText(query, opts.mapsKey));
+  // "trains from Bath" names a PLACE: anchor on the place itself (geocode
+  // first), device origin only as fallback. The search text is cleaned so
+  // mode/question filler does not poison the stop match.
+  const stopText = cleanStopQuery(query);
+  const anchor = (await geocodeText(stopText, opts.mapsKey)) ?? opts.origin ?? null;
   if (!anchor) {
-    notes.push("no anchor point: no device location and could not geocode the stop name");
+    notes.push("no anchor point: could not geocode the stop name and no device location");
     return null;
   }
-  const stops = await searchStops(opts, query, anchor);
+  const stops = await searchStops(opts, stopText, anchor);
   const stop = stops[0];
   if (!stop?.global_stop_id) {
     notes.push(`no stop matching "${query}" near the anchor`);
@@ -379,14 +418,44 @@ async function transitAppDepartures(opts: TransitOpts, query: string, notes: str
 // deprecated and is NOT enabled on the user's project (REQUEST_DENIED).
 // ---------------------------------------------------------------------------
 
+/**
+ * google.type.DateTime in REST JSON (Routes API returns times as components,
+ * NOT as ISO strings — the old parser looked for leg-level ISO strings under
+ * field paths that do not exist, which is what tripped "invalid argument").
+ */
+interface GoogleDateTime {
+  year?: number;
+  month?: number;
+  day?: number;
+  hours?: number;
+  minutes?: number;
+  seconds?: number;
+  /** google.protobuf.Duration in REST, e.g. "3600s". */
+  utcOffset?: string;
+  timeZone?: string;
+}
+
+export function googleDateTimeToMs(dt?: GoogleDateTime): number | null {
+  if (!dt || typeof dt.year !== "number" || typeof dt.month !== "number" || typeof dt.day !== "number") return null;
+  let ms = Date.UTC(dt.year, dt.month - 1, dt.day, dt.hours ?? 0, dt.minutes ?? 0, dt.seconds ?? 0);
+  if (dt.utcOffset) {
+    const off = parseFloat(String(dt.utcOffset));
+    if (!Number.isNaN(off)) ms -= off * 1000;
+  }
+  return ms;
+}
+
 interface RoutesApiResponse {
   routes?: {
     legs?: {
-      departureTime?: string;
-      arrivalTime?: string;
       steps?: {
         transitDetails?: {
-          stopDetails?: { departureStop?: { name?: string }; arrivalStop?: { name?: string } };
+          stopDetails?: {
+            departureStop?: { name?: string };
+            arrivalStop?: { name?: string };
+            departureTime?: GoogleDateTime;
+            arrivalTime?: GoogleDateTime;
+          };
           headsign?: string;
           stopCount?: number;
           transitLine?: { name?: string; nameShort?: string; vehicle?: { type?: string } };
@@ -394,6 +463,7 @@ interface RoutesApiResponse {
       }[];
     }[];
   }[];
+  error?: { message?: string; details?: unknown[] };
 }
 
 export async function routesApiTransit(
@@ -402,13 +472,19 @@ export async function routesApiTransit(
   destination: { coords?: GeoPoint | null; text: string },
 ): Promise<{ answer: string | null; note: string }> {
   try {
+    // MASK: only paths that exist in the response schema. "routes.legs.
+    // departureTime/arrivalTime" DO NOT exist on RouteLeg (times live under
+    // steps.transitDetails.stopDetails) — a mask naming nonexistent fields is
+    // EXACTLY what produced Google's 400 "Request contains an invalid
+    // argument" on every request since the fallback was added.
+    const FIELD_MASK = "routes.legs.steps.transitDetails";
     const call = (body: Record<string, unknown>): Promise<Response> =>
       fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Goog-Api-Key": mapsKey,
-          "X-Goog-FieldMask": "routes.legs.departureTime,routes.legs.arrivalTime,routes.legs.steps.transitDetails",
+          "X-Goog-FieldMask": FIELD_MASK,
         },
         body: JSON.stringify(body),
       });
@@ -425,20 +501,36 @@ export async function routesApiTransit(
     if (!res.ok && res.status === 400) {
       res = await call({ origin: full.origin, destination: full.destination, travelMode: "TRANSIT" });
     }
-    const json = (await res.json().catch(() => ({}))) as RoutesApiResponse & { error?: { message?: string } };
+    const json = (await res.json().catch(() => ({}))) as RoutesApiResponse;
     const leg = json.routes?.[0]?.legs?.[0];
-    const td = leg?.steps?.find((st) => st.transitDetails)?.transitDetails;
-    if (!res.ok || !td) {
-      const msg = json.error?.message ?? `HTTP ${res.status}`;
-      return { answer: null, note: `Routes API (new): ${msg.slice(0, 240)}` };
+    const tds = (leg?.steps ?? []).map((st) => st.transitDetails).filter((td): td is NonNullable<typeof td> => Boolean(td));
+    if (!res.ok || tds.length === 0) {
+      const err = json.error;
+      const detail = err?.details ? ` ${JSON.stringify(err.details).slice(0, 160)}` : "";
+      const msg = err?.message ?? `HTTP ${res.status}`;
+      return { answer: null, note: `Routes API (new): ${`${msg}${detail}`.slice(0, 300)}` };
     }
-    const line = td.transitLine?.nameShort ?? td.transitLine?.name ?? "transit";
-    const depIn = leg.departureTime ? Math.max(0, Math.round((new Date(leg.departureTime).getTime() - Date.now()) / 60000)) : null;
+    // First transit step's departure -> journey departure; last one's arrival -> journey arrival.
+    const first = tds[0]!;
+    const last = tds[tds.length - 1]!;
+    const depMs = googleDateTimeToMs(first.stopDetails?.departureTime);
+    const arrMs = googleDateTimeToMs(last.stopDetails?.arrivalTime);
+    const line = first.transitLine?.nameShort ?? first.transitLine?.name ?? "transit";
+    const depIn = depMs !== null ? Math.max(0, Math.round((depMs - Date.now()) / 60000)) : null;
+    const arrTz = last.stopDetails?.arrivalTime?.timeZone;
+    const arrStr = (() => {
+      if (arrMs === null) return null;
+      try {
+        return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(arrTz ? { timeZone: arrTz } : {}) }).format(new Date(arrMs));
+      } catch {
+        return new Date(arrMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      }
+    })();
     const parts = [
-      `${td.transitLine?.vehicle?.type ?? "Transit"} ${line}${td.headsign ? ` towards ${td.headsign}` : ""}`,
+      `${first.transitLine?.vehicle?.type ?? "Transit"} ${line}${first.headsign ? ` towards ${first.headsign}` : ""}`,
       depIn !== null ? `departs in about ${depIn} min` : null,
-      td.stopDetails?.departureStop?.name ? `from ${td.stopDetails.departureStop.name}` : null,
-      leg.arrivalTime ? `arrive about ${new Date(leg.arrivalTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : null,
+      first.stopDetails?.departureStop?.name ? `from ${first.stopDetails.departureStop.name}` : null,
+      arrStr ? `arrive about ${arrStr}${arrTz ? ` (${arrTz.split("/").pop()?.replace(/_/g, " ")} time)` : ""}` : null,
     ].filter(Boolean);
     return { answer: `${parts.join(", ")}.`, note: "Routes API (new)" };
   } catch (err) {
@@ -467,9 +559,10 @@ export async function transitAppAnswer(query: string, opts: TransitOpts, notes: 
   const { from, to } = parseTransitQuery(query);
   let answer: string | null;
   try {
-    answer = (from && to && from.toLowerCase() !== to.toLowerCase())
-      ? await transitAppPlan(opts, from, to, notes)
-      : await transitAppDepartures(opts, to, notes);
+    answer =
+      from && to && from.toLowerCase() !== to.toLowerCase()
+        ? await transitAppPlan(opts, from, to, notes)
+        : await transitAppDepartures(opts, from ?? to ?? query, notes);
   } catch (err) {
     if (err instanceof TaRateLimitError) {
       const waitS = Math.max(err.retryAfterSeconds, TRANSIT_COOLDOWN_MS / 1000);

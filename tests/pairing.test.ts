@@ -79,6 +79,28 @@ describe("transit query parser", () => {
     assert.equal(b.from, "home");
     assert.equal(b.to, "airport");
   });
+
+  it("'from X' without a destination is a DEPARTURES ask (to=null)", () => {
+    const r = parseTransitQuery("trains from Bath");
+    assert.equal(r.from, "Bath");
+    assert.equal(r.to, null, "the old parser made the whole phrase a destination named 'trains from Bath'");
+  });
+
+  it("cleanStopQuery strips mode/question filler, keeps place words", async () => {
+    const { cleanStopQuery } = await import("../lib/transit");
+    assert.equal(cleanStopQuery("trains from Bath"), "Bath");
+    assert.equal(cleanStopQuery("next buses from Oxford railway station"), "Oxford railway station");
+    assert.equal(cleanStopQuery("when is my bus coming"), "when is my bus coming", "all-filler falls back to the original");
+  });
+
+  it("google.type.DateTime -> epoch ms, honoring the utcOffset duration", async () => {
+    const { googleDateTimeToMs } = await import("../lib/transit");
+    // 2026-12-20 14:00:00 UTC+8 ("28800s") == 06:00 UTC
+    assert.equal(googleDateTimeToMs({ year: 2026, month: 12, day: 20, hours: 14, minutes: 0, seconds: 0, utcOffset: "28800s" }), Date.UTC(2026, 11, 20, 6, 0, 0));
+    assert.equal(googleDateTimeToMs({ year: 2026, month: 12, day: 20, hours: 6, minutes: 30 }), Date.UTC(2026, 11, 20, 6, 30, 0));
+    assert.equal(googleDateTimeToMs(undefined), null);
+    assert.equal(googleDateTimeToMs({ month: 12, day: 20 }), null);
+  });
 });
 
 import { formatDepartures, formatPlan } from "../lib/transit";
