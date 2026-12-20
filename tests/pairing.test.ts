@@ -93,6 +93,70 @@ describe("transit query parser", () => {
     assert.equal(cleanStopQuery("when is my bus coming"), "when is my bus coming", "all-filler falls back to the original");
   });
 
+  it("cleanStopQuery strips route numbers and 'bus stop' filler for geocoding", async () => {
+    const { cleanStopQuery } = await import("../lib/transit");
+    assert.equal(cleanStopQuery("bus 4 from Avila Gardens bus stop, Singapore"), "Avila Gardens, Singapore");
+    assert.equal(cleanStopQuery("trains from Bath"), "Bath");
+    assert.equal(cleanStopQuery("route 23 bus stop on High Street"), "High Street");
+  });
+
+  it("formatDepartures: past-12h ghosts filtered, >90 min shown as clock time", async () => {
+    const { formatDepartures } = await import("../lib/transit");
+    const now = 1798500600 * 1000;
+    const routes = [
+      {
+        route_short_name: "7",
+        route_type: 3,
+        itineraries: [{ schedule_items: [{ departure_time: 1798500600 + 12149 * 60, is_cancelled: false }] }],
+      },
+      {
+        route_short_name: "9",
+        route_type: 3,
+        itineraries: [{ schedule_items: [{ departure_time: 1798500600 + 95 * 60, is_cancelled: false }] }],
+      },
+    ];
+    const text = formatDepartures("Test Stop", routes as never, now);
+    assert.match(text, /9 to \?: at \d{2}:\d{2}/, "95 min out reads as a clock time, never 'in 12149 min'");
+    assert.ok(!/12149/.test(text), "ghosts beyond 12 h are filtered");
+  });
+
+  it("layer-3 parsers: HERE and Transitland -> calm departure sentences", async () => {
+    const { parseHereDepartures, parseTransitlandDepartures, formatThirdPartyDepartures } = await import("../lib/transit");
+    const now = Date.parse("2026-12-20T13:00:00Z");
+    const here = parseHereDepartures({
+      places: [
+        {
+          place: { name: "Avila Gardens" },
+          departures: [
+            { time: "2026-12-20T13:06:00Z", headsign: "HarbourFront", platform: "B2", transport: { mode: "BUS", shortName: "4" } },
+            { time: "2026-12-20T13:06:00Z", headsign: "HarbourFront", platform: "B2", transport: { mode: "BUS", shortName: "4" } },
+          ],
+        },
+      ],
+    });
+    assert.equal(here.length, 2);
+    const text = formatThirdPartyDepartures("Avila Gardens", here, now);
+    assert.match(text, /bus 4 to HarbourFront: in 6 min, platform B2/);
+    assert.match(text, /^At Avila Gardens: /);
+    assert.equal(text.match(/bus 4/g)?.length, 1, "identical departures are deduped");
+
+    const tl = parseTransitlandDepartures({
+      departures: [
+        { departure_time: "2026-12-20T13:45:00Z", headsign: "Woodlands", trip: { route: { short_name: "962" }, route_onestop_id: "r-sing~931:962" } },
+      ],
+    });
+    const tlText = formatThirdPartyDepartures("Some Stop", tl, now);
+    assert.match(tlText, /transit 962 to Woodlands: in 45 min/);
+  });
+
+  it("detectTravelMode reads the phrasing", async () => {
+    const { detectTravelMode } = await import("../lib/maps");
+    assert.equal(detectTravelMode("walk me to the pharmacy"), "WALK");
+    assert.equal(detectTravelMode("how do I get to Tampines by bike"), "BICYCLE");
+    assert.equal(detectTravelMode("metro from KPHB to Moosapet"), "TRANSIT");
+    assert.equal(detectTravelMode("directions to 313@Somerset"), "DRIVE");
+  });
+
   it("google.type.DateTime -> epoch ms, honoring the utcOffset duration", async () => {
     const { googleDateTimeToMs } = await import("../lib/transit");
     // 2026-12-20 14:00:00 UTC+8 ("28800s") == 06:00 UTC

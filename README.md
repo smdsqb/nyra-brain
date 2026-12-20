@@ -68,6 +68,7 @@ BASE=http://localhost:3000 ./scripts/smoke.sh   # HTTP smoke of every endpoint (
 | `GEMINI_VISION_MODEL` | no | Text/vision model for `/api/parse-label`. Default `gemini-flash-latest`. | default |
 | `MAPS_API_KEY` | no | Google Maps Platform: directions **with live traffic**. | OpenStreetMap fallback (Nominatim geocoding + OSRM routing) — real routes, **no traffic data** (stated honestly). |
 | `TRANSIT_API_KEY` | no | Bus/train real-time via **TransitApp v4** (`apiKey` header; `TRANSIT_API_URL` overrides the base, default `https://external.transitapp.com`). | Nyra **says clearly that live timing is unavailable** and answers only from general schedule knowledge. Never invents timings. |
+| `HERE_API_KEY` / `TRANSITLAND_API_KEY` | no | **Layer 3** stop departures where TransitApp has no coverage (Singapore LTA, Indian state carriers...): HERE Public Transit (`developer.here.com`, 250k tx/month free) and/or Transitland v2 (`transit.land`, register → API key). Used for "bus X from <stop>" asks. | Layer 3 skipped with an explanatory note; the honest last-resort answer is spoken. |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | no | Real SMS + voice calls to family contacts. | Simulated alert cards + webhook-style log entries, marked `[SIMULATED]`. |
 
 The app runs with **only `GEMINI_API_KEY` set**; every optional integration degrades to a working simulated mode with on-screen evidence.

@@ -28,7 +28,7 @@ export interface TransitResult {
   raw?: unknown;
 }
 
-import { geocodeText, parseTransitQuery, routesApiTransit, transitAppAnswer } from "./transit";
+import { geocodeText, parseTransitQuery, routesApiTransit, thirdPartyDepartures, transitAppAnswer } from "./transit";
 
 export { parseTransitQuery };
 
@@ -173,6 +173,110 @@ async function directionsGoogle(
   }
 }
 
+// --- Google Routes API (new) directions — the get_directions primary. ------
+// The legacy Directions JSON API is REQUEST_DENIED on this project, while the
+// Routes API is demonstrably enabled (transit routing already works through
+// it), so driving/walking/cycling directions move here.
+
+interface RoutesDirectionsResponse {
+  routes?: {
+    duration?: string;
+    distanceMeters?: number;
+    localizedValues?: {
+      distance?: { text?: string };
+      duration?: { text?: string };
+    };
+    legs?: { steps?: { navigationInstruction?: string; distanceMeters?: number }[] }[];
+  }[];
+  error?: { message?: string; details?: unknown[] };
+}
+
+const INSTRUCTION_WORDS: Record<string, string> = {
+  DEPART: "Start",
+  ARRIVE: "You have arrived",
+  TURN_LEFT: "Turn left",
+  TURN_RIGHT: "Turn right",
+  SLIGHT_LEFT: "Bear left",
+  SLIGHT_RIGHT: "Bear right",
+  SHARP_LEFT: "Sharp left",
+  SHARP_RIGHT: "Sharp right",
+  UTURN_LEFT: "U-turn to the left",
+  UTURN_RIGHT: "U-turn to the right",
+  RAMP_LEFT: "Take the ramp on the left",
+  RAMP_RIGHT: "Take the ramp on the right",
+  FERRY: "Take the ferry",
+  ROUNDABOUT_LEFT: "At the roundabout take the left exit",
+  ROUNDABOUT_RIGHT: "At the roundabout take the right exit",
+  MERGE: "Merge",
+  MERGE_LEFT: "Merge left",
+  MERGE_RIGHT: "Merge right",
+  KEEP_LEFT: "Keep left",
+  KEEP_RIGHT: "Keep right",
+  CONTINUE: "Continue",
+  NAME_CHANGE: "Continue",
+};
+
+/** Detect the travel mode from the phrasing of the destination request. */
+export function detectTravelMode(text: string): "WALK" | "BICYCLE" | "TRANSIT" | "DRIVE" {
+  const d = text.toLowerCase();
+  if (/\b(walk|walking|on foot|footpath)\b/.test(d)) return "WALK";
+  if (/\b(cycle|cycling|bike|biking|bicycle)\b/.test(d)) return "BICYCLE";
+  if (/\b(transit|bus|train|metro|tube|subway|underground)\b/.test(d)) return "TRANSIT";
+  return "DRIVE";
+}
+
+export async function routesApiDirections(
+  mapsKey: string,
+  origin: { lat: number; lng: number },
+  destQuery: string,
+): Promise<DirectionsResult> {
+  const travelMode = detectTravelMode(destQuery);
+  const body: Record<string, unknown> = {
+    origin: { location: { latLng: { latitude: origin.lat, longitude: origin.lng } } },
+    destination: { address: destQuery },
+    travelMode,
+  };
+  if (travelMode === "DRIVE") body.departureTime = new Date().toISOString(); // live traffic
+  // Only paths that exist in the response schema (the transit lesson learned).
+  const FIELD_MASK =
+    "routes.duration,routes.distanceMeters,routes.localizedValues.distance,routes.localizedValues.duration,routes.legs.steps.navigationInstruction,routes.legs.steps.distanceMeters";
+  try {
+    const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Goog-Api-Key": mapsKey, "X-Goog-FieldMask": FIELD_MASK },
+      body: JSON.stringify(body),
+    });
+    const json = (await res.json().catch(() => ({}))) as RoutesDirectionsResponse;
+    const route = json.routes?.[0];
+    if (!res.ok || !route) {
+      const err = json.error;
+      const detail = err?.details ? ` ${JSON.stringify(err.details).slice(0, 160)}` : "";
+      return { ok: false, source: "google-routes", summary: "", steps: [], traffic: "unavailable", error: `Routes API (new) directions: ${(err?.message ?? `HTTP ${res.status}`) + detail}`.slice(0, 300) };
+    }
+    const durS = /^([\d.]+)s$/.exec(route.duration ?? "")?.[1];
+    const dist = route.localizedValues?.distance?.text ?? (route.distanceMeters !== undefined ? km(route.distanceMeters) : "?");
+    const dur = route.localizedValues?.duration?.text ?? (durS ? `about ${minutes(parseFloat(durS))} min` : "?");
+    const modeLabel = travelMode === "DRIVE" ? "by car" : travelMode === "WALK" ? "on foot" : travelMode === "BICYCLE" ? "by bike" : "by transit";
+    const rawSteps = route.legs?.[0]?.steps ?? [];
+    const steps = rawSteps
+      .slice(0, 12)
+      .map((st) => {
+        const verb = INSTRUCTION_WORDS[st.navigationInstruction ?? ""] ?? "Continue";
+        const d = st.distanceMeters !== undefined ? ` (${km(st.distanceMeters)})` : "";
+        return `${verb}${d}.`;
+      });
+    return {
+      ok: true,
+      source: `Google Routes API (new) — ${travelMode.toLowerCase()}`,
+      summary: `${dist}, about ${dur} ${modeLabel}.`,
+      steps,
+      traffic: travelMode === "DRIVE" ? "available" : "unavailable",
+    };
+  } catch (err) {
+    return { ok: false, source: "google-routes", summary: "", steps: [], traffic: "unavailable", error: `Routes API directions failed: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
 export async function getDirections(
   destination: string,
   origin: { lat: number; lng: number } | null,
@@ -188,7 +292,23 @@ export async function getDirections(
       error: "I do not have your location yet. Allow location in the browser, or tell me where you are starting from.",
     };
   }
-  return key ? directionsGoogle(origin, destination, key) : directionsOSM(origin, destination);
+  const notes: string[] = [];
+  if (key) {
+    // 1) Routes API (new) — the enabled Google path.
+    const viaNew = await routesApiDirections(key, origin, destination);
+    if (viaNew.ok) return viaNew;
+    notes.push(viaNew.error ?? "Routes API (new) failed");
+    // 2) Legacy Directions JSON — REQUEST_DENIED on this project; kept in the
+    //    chain in case the legacy API is ever enabled again.
+    const legacy = await directionsGoogle(origin, destination, key);
+    if (legacy.ok) return legacy;
+    notes.push(legacy.error ?? "legacy Directions failed");
+  }
+  // 3) OSM keyless safety net.
+  const osm = await directionsOSM(origin, destination);
+  if (osm.ok) return osm;
+  notes.push(osm.error ?? "OSM failed");
+  return { ok: false, source: "none", summary: "", steps: [], traffic: "unavailable", error: notes.join("; ") };
 }
 
 /**
@@ -230,9 +350,13 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
   }
   const { from, to } = parseTransitQuery(query);
   if (!to) {
-    // Departures-style ask ("trains from Bath") has no destination: transit
-    // routing is impossible, so Google Routes is skipped with an honest note.
-    notes.push("no destination in the query — Google Routes plans journeys, not stop departures");
+    // Departures-style ask ("trains from Bath", "bus 4 from Avila Gardens").
+    // Google Routes only plans journeys — it has NO stop-departures endpoint
+    // — so the third layer (HERE / Transitland key slots) answers these.
+    const third = await thirdPartyDepartures(from ?? query, origin ?? null, notes, mapsKey);
+    if (third) {
+      return { live: true, source: "layer 3 (HERE/Transitland real-time)", answer: third, raw: notes.slice() };
+    }
     return lastResortTransitAnswer(notes, from);
   }
   // The explicitly stated "from" wins over the device origin (same rule as

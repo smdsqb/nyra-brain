@@ -133,6 +133,35 @@ export default function HarnessPage() {
     return frames;
   }, [burstAndSend, logRow]);
 
+  /** True while Nyra's voice is playing — cue directives must NOT fire then:
+   *  injecting a turn mid-speech acts as barge-in and drains her playback
+   *  (the log showed a megamind cue cutting off the transit answer). */
+  const speakingRef = useRef(false);
+  const lastReactionCheckAt = useRef(0);
+  const reactionTimerRef = useRef<number | null>(null);
+
+  /** REACTION CHECK (the user's request): after Nyra answers the user, she
+   *  looks at the camera to read their reaction — do they need something
+   *  else, did they look puzzled? Streams fresh frames + a soft directive.
+   *  Only fires when the turn contained USER input, so cue/tool turns cannot
+   *  recurse it, and at most once per 15 s. */
+  const scheduleReactionCheck = useCallback(() => {
+    if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
+    reactionTimerRef.current = window.setTimeout(async () => {
+      const live = liveRef.current;
+      if (!live || Date.now() - lastReactionCheckAt.current < 15_000) return;
+      lastReactionCheckAt.current = Date.now();
+      const frames = await burstAndSend();
+      if (frames.length === 0) return;
+      live.sendDirective(
+        "You just finished replying and fresh camera frames of the user's reaction are now in your view. " +
+        "Read their reaction: if they seem puzzled, unsure, or like they want more, respond to that. " +
+        "If they look satisfied, stay quiet and keep listening.",
+      );
+      logRow("vision", "reaction_check", "Nyra is reading the user's reaction after her reply");
+    }, 2500);
+  }, [burstAndSend, logRow]);
+
   const executeToolRef = useRef<((name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>) | null>(null);
   if (!executeToolRef.current) {
     executeToolRef.current = createToolExecutor({
@@ -169,11 +198,14 @@ export default function HarnessPage() {
     if (nyraText) {
       setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role: "nyra", text: nyraText }]);
     }
+    const userSpoke = Boolean(userText);
     live.userBuf = "";
     live.nyraBuf = "";
     setPartialUser("");
     setPartialNyra("");
-  }, [logRow]);
+    // She answered the user — now read their reaction off the camera.
+    if (userSpoke && nyraText) scheduleReactionCheck();
+  }, [logRow, scheduleReactionCheck]);
 
   // ---------------------------------------------------------------------------
   // Mega-mind typed path: with no Live session, text still reaches Nyra via
@@ -261,13 +293,20 @@ export default function HarnessPage() {
         },
         onUserTranscriptDelta: (t) => setPartialUser((prev) => prev + t),
         onNyraTranscriptDelta: (t) => setPartialNyra((prev) => prev + t),
-        onTurnComplete: () => flushTurn(),
-        onAudioOutStart: () => undefined,
+        onTurnComplete: () => {
+          speakingRef.current = false;
+          flushTurn();
+        },
+        onAudioOutStart: () => {
+          speakingRef.current = true;
+        },
         onLatency: (sec) => {
           setLatencyLast(sec);
           setLatencyAvg((prev) => (prev === null ? sec : Math.round((0.3 * sec + 0.7 * prev) * 100) / 100));
         },
-        onInterrupted: () => undefined,
+        onInterrupted: () => {
+          speakingRef.current = false;
+        },
         onToolCall: (name, args) => executeToolRef.current?.(name, args) ?? Promise.resolve({ ok: false, error: "executor not ready" }),
         onLog: (source, message, detail) => logRow(source, "live", message, detail),
       });
@@ -346,6 +385,7 @@ export default function HarnessPage() {
         burstBusy = true;
         try {
           const burstStart = Date.now();
+          if (speakingRef.current) return; // a directive now would cut her off
           if (burstStart - lastUserInteractionAt.current < 15_000) return;
           if (burstStart - lastCueInjectedAt < 45_000) return;
           const changed = sceneChanged();
@@ -422,6 +462,7 @@ export default function HarnessPage() {
       if (fpsTimerRef.current) clearInterval(fpsTimerRef.current);
       if (visionHeartbeatRef.current) clearInterval(visionHeartbeatRef.current);
       if (sosTimerRef.current) clearInterval(sosTimerRef.current);
+      if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
       liveRef.current?.close();
       sourceRef.current?.stop();
     };
