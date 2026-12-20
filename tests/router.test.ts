@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { ModelEntry, resetRouterForTests, runWithTextModel } from "../lib/model-router";
 import { parseWatchmanVerdict, resetWatchmanForTests, watchmanLook, WATCHMAN_CUE_GAP_MS } from "../lib/watchman";
 import { freshStore } from "../lib/store";
+import { orderLiveCandidates } from "../lib/live-models";
 
 const LADDER: ModelEntry[] = [
   { model: "gemini-a", note: "test" },
@@ -104,5 +105,34 @@ describe("watchman pass", () => {
     assert.equal(result.speak, false);
     assert.ok(calls.length >= 2, "must have tried more than one model");
     assert.ok(result.fallbacks.some((f) => f.startsWith("gemini-3.6-flash")));
+  });
+});
+
+describe("live model discovery", () => {
+  it("orders native audio first, numbered live next, legacy last; drops non-bidi", () => {
+    const discovered = [
+      { name: "models/gemini-live-1", bidi: true },
+      { name: "models/gemini-3-flash-live", bidi: true },
+      { name: "models/gemini-3.8-flash-native-audio", bidi: true },
+      { name: "models/gemini-2.5-flash-native-audio-dialog", bidi: true },
+      { name: "models/gemini-3.6-flash", bidi: false },
+      { name: "models/gemini-4-hydrogen", bidi: false },
+      { name: "models/gemini-live-duplex-1", bidi: true },
+    ];
+    assert.deepEqual(
+      orderLiveCandidates(discovered),
+      // (tier, name) order: native audio first, then numbered live, then legacy
+      ["gemini-2.5-flash-native-audio-dialog", "gemini-3.8-flash-native-audio", "gemini-3-flash-live", "gemini-live-1", "gemini-live-duplex-1"],
+    );
+  });
+  it("env hint overrides order but never resurrects a missing model", () => {
+    const discovered = [
+      { name: "models/gemini-3-flash-live", bidi: true },
+      { name: "models/gemini-live-1", bidi: true },
+    ];
+    assert.deepEqual(
+      orderLiveCandidates(discovered, ["gemini-live-1", "gemini-2.5-flash-native-audio-dialog"]),
+      ["gemini-live-1", "gemini-3-flash-live"],
+    );
   });
 });

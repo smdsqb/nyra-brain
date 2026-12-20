@@ -15,7 +15,8 @@
 import { GoogleGenAI, MediaResolution, Modality, Type } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { NYRA_SYSTEM_INSTRUCTION, LIVE_CANDIDATES, toolDeclarations } from "@/lib/prompts";
+import { NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "@/lib/prompts";
+import { resolveLiveModels } from "@/lib/live-models";
 
 export const runtime = "nodejs";
 
@@ -27,9 +28,12 @@ export async function GET(request: Request): Promise<NextResponse> {
       { status: 500 },
     );
   }
+  // Discover the Live-capable models that REALLY exist on this key (the user
+  // hit "not found" on guessed IDs). Ordered best-first; env override wins.
+  const ladder = await resolveLiveModels(apiKey);
   const url = new URL(request.url);
   const requested = url.searchParams.get("model")?.trim();
-  const model = requested && LIVE_CANDIDATES.includes(requested) ? requested : LIVE_CANDIDATES[0];
+  const model = requested && ladder.candidates.includes(requested) ? requested : ladder.candidates[0];
 
   // Ephemeral auth tokens exist ONLY under v1alpha — the SDK's default v1beta
   // path returns a bare 404 {"message":""} (the exact failure this guards).
@@ -62,14 +66,14 @@ export async function GET(request: Request): Promise<NextResponse> {
       },
     });
 
-    addEvent(getStore(), "api", "session_minted", `Ephemeral Live token minted (model ${model}, expires ${expireTime})`);
-    return NextResponse.json({ token: token.name, model, expireTime, newSessionExpireTime, candidates: LIVE_CANDIDATES });
+    addEvent(getStore(), "api", "session_minted", `Ephemeral Live token minted (model ${model}, ladder ${ladder.source}: ${ladder.candidates.join(", ")}, expires ${expireTime})`);
+    return NextResponse.json({ token: token.name, model, expireTime, newSessionExpireTime, candidates: ladder.candidates, ladderSource: ladder.source });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     addEvent(getStore(), "api", "session_error", `Token mint failed (${model}): ${message}`, "warning");
     const hint = message.includes("404")
       ? " (404 on mint: ephemeral tokens require apiVersion v1alpha and a Gemini Developer API key — not a Vertex AI / service-account key)"
       : "";
-    return NextResponse.json({ error: `Token mint failed: ${message}${hint}`, model, candidates: LIVE_CANDIDATES }, { status: 502 });
+    return NextResponse.json({ error: `Token mint failed: ${message}${hint}`, model, candidates: ladder.candidates, ladderSource: ladder.source }, { status: 502 });
   }
 }

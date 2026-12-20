@@ -17,6 +17,8 @@ export type ConnState = "disconnected" | "connecting" | "connected" | "reconnect
 export interface SessionInfo {
   token: string;
   model: string;
+  /** Discovered Live-capable ladder (best-first) from /api/session. */
+  candidates?: string[];
 }
 
 export interface LiveHandlers {
@@ -52,6 +54,8 @@ export class NyraLive {
   private closedByUs = false;
   private resumptionHandle: string | null = null;
   private reconnectAttempts = 0;
+  /** True once THIS session finished the setup handshake (bidiSetupComplete). */
+  private setupComplete = false;
   private lastAudioInAt = 0;
   private pendingLatency = false;
   private gotAudioThisTurn = false;
@@ -96,8 +100,19 @@ export class NyraLive {
     // list, so Nyra is never voiceless. Proactivity gets one retry without
     // itself before giving up on that model.
     try {
-      const candidates = info ? [info.model] : LIVE_CANDIDATES;
+      // First mint carries the DISCOVERED ladder (models.list on the server
+      // filters to bidiGenerateContent-capable models that really exist on
+      // this key — guessed IDs produced the "not found" storm the user hit).
       let carriedToken: SessionInfo | null = info ?? null;
+      let candidates: string[] = info ? [info.model] : LIVE_CANDIDATES;
+      if (!carriedToken) {
+        try {
+          carriedToken = await this.mintSession();
+          if (carriedToken.candidates?.length) candidates = carriedToken.candidates;
+        } catch (err) {
+          this.handlers.onLog("system", `primary mint failed (${err instanceof Error ? err.message : String(err)}) — walking the env ladder`);
+        }
+      }
       let lastError = "";
       for (const model of candidates) {
         let token = carriedToken;
@@ -111,18 +126,24 @@ export class NyraLive {
             continue;
           }
         }
-        for (const withProactivity of [true, false]) {
-          try {
-            await this.openSession(token, withProactivity);
-            return;
-          } catch (err) {
-            lastError = err instanceof Error ? err.message : String(err);
-            if (!withProactivity) {
-              this.handlers.onLog("system", `live candidate ${model} failed: ${lastError}`);
-              break; // next model
-            }
+        try {
+          await this.openSession(token, true);
+          return;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          // Retry without proactivity ONLY when the config itself was blamed;
+          // a model-level failure ("not found"/"not supported") moves on at
+          // once instead of wasting a second attempt on the same dead model.
+          if (this.isConfigLevelError(lastError)) {
             this.handlers.onLog("system", `connect with proactivity rejected on ${model} (${lastError}) — retrying without it`);
+            try {
+              await this.openSession(token, false);
+              return;
+            } catch (err2) {
+              lastError = err2 instanceof Error ? err2.message : String(err2);
+            }
           }
+          this.handlers.onLog("system", `live candidate ${model} failed: ${lastError}`);
         }
       }
       throw new Error(lastError || "no Live model in the ladder could be opened");
@@ -142,6 +163,11 @@ export class NyraLive {
     return (await res.json()) as SessionInfo;
   }
 
+  private isConfigLevelError(message: string): boolean {
+    if (/not found|not supported|permission|denied|malformed/i.test(message)) return false;
+    return /proactiv|invalid|unsupported|unknown name/i.test(message);
+  }
+
   private async openSession(token: SessionInfo, withProactivity: boolean): Promise<void> {
     const ai = new GoogleGenAI({
       apiKey: token.token,
@@ -149,6 +175,7 @@ export class NyraLive {
     });
     const cfg: LiveConnectConfig = this.baseConfig(this.resumptionHandle);
     if (!withProactivity) cfg.proactivity = undefined;
+    this.setupComplete = false; // a session that never finishes setup must NOT trigger reconnects
     this.session = await ai.live.connect({ model: token.model, config: cfg, callbacks: this.callbacks(token) });
     this.reconnectAttempts = 0;
     this.handlers.onConnState("connected");
@@ -163,7 +190,14 @@ export class NyraLive {
         this.handlers.onLog("system", `live error: ${e.message}`);
       },
       onclose: (e: CloseEvent) => {
-        if (this.closedByUs) return;
+        if (this.closedByUs || !this.setupComplete) {
+          // Never reconnect for a session that never finished setup — the
+          // connect() ladder owns those failures. (This was the reconnect
+          // storm: each dead candidate fired onclose and scheduled another
+          // reconnect, attempts piling into the dozens.)
+          return;
+        }
+        this.setupComplete = false;
         this.handlers.onConnState("reconnecting", `closed (${e.code})`);
         this.handlers.onLog("system", `live session closed (code ${e.code}) — reconnecting`);
         void this.scheduleReconnect();
@@ -173,6 +207,13 @@ export class NyraLive {
 
   private async scheduleReconnect(): Promise<void> {
     this.reconnectAttempts += 1;
+    if (this.reconnectAttempts > 6) {
+      // Cap the storm: after six real drops, stop and hand control back.
+      this.reconnectAttempts = 0;
+      this.handlers.onConnState("error", "connection dropped repeatedly");
+      this.handlers.onLog("system", "connection dropped repeatedly — press Connect to try again (the ladder will pick the healthiest model)");
+      return;
+    }
     const delay = Math.min(1000 * 2 ** (this.reconnectAttempts - 1), 8000);
     this.handlers.onLog("system", `reconnect attempt ${this.reconnectAttempts} in ${delay} ms`);
     await new Promise((r) => setTimeout(r, delay));
@@ -184,6 +225,10 @@ export class NyraLive {
   }
 
   private handleMessage(msg: LiveServerMessage): void {
+    if (msg.setupComplete) {
+      this.setupComplete = true;
+      this.reconnectAttempts = 0; // a healthy handshake resets the drop counter
+    }
     if (msg.sessionResumptionUpdate?.newHandle) {
       this.resumptionHandle = msg.sessionResumptionUpdate.newHandle;
     }
