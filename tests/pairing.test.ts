@@ -123,14 +123,14 @@ describe("transit query parser", () => {
 
   it("layer-3 parsers: HERE and Transitland -> calm departure sentences", async () => {
     const { parseHereDepartures, parseTransitlandDepartures, formatThirdPartyDepartures } = await import("../lib/transit");
-    const now = Date.parse("2026-12-20T13:00:00Z");
+    const now = Date.parse("2026-12-20T05:30:00Z"); // 13:30 SGT
     const here = parseHereDepartures({
       places: [
         {
           place: { name: "Avila Gardens" },
           departures: [
-            { time: "2026-12-20T13:06:00Z", headsign: "HarbourFront", platform: "B2", transport: { mode: "BUS", shortName: "4" } },
-            { time: "2026-12-20T13:06:00Z", headsign: "HarbourFront", platform: "B2", transport: { mode: "BUS", shortName: "4" } },
+            { time: "2026-12-20T05:36:00Z", headsign: "HarbourFront", platform: "B2", transport: { mode: "BUS", shortName: "4" } },
+            { time: "2026-12-20T05:36:00Z", headsign: "HarbourFront", platform: "B2", transport: { mode: "BUS", shortName: "4" } },
           ],
         },
       ],
@@ -141,13 +141,44 @@ describe("transit query parser", () => {
     assert.match(text, /^At Avila Gardens: /);
     assert.equal(text.match(/bus 4/g)?.length, 1, "identical departures are deduped");
 
+    // Shape verified against https://transit.land/api/v2/rest/openapi.json:
+    // stops[] each carry departures[] with real-time departure.estimated_utc.
     const tl = parseTransitlandDepartures({
-      departures: [
-        { departure_time: "2026-12-20T13:45:00Z", headsign: "Woodlands", trip: { route: { short_name: "962" }, route_onestop_id: "r-sing~931:962" } },
+      stops: [
+        {
+          onestop_id: "s-sing~931:avila",
+          stop_name: "Avila Gardens",
+          platform_code: "B2",
+          stop_timezone: "Asia/Singapore",
+          departures: [
+            {
+              service_date: "2026-12-20",
+              departure_time: "13:45:00",
+              departure: { scheduled_utc: "2026-12-20T05:45:00Z", estimated_utc: "2026-12-20T05:47:00Z", estimated_delay: 120 },
+              trip: { trip_headsign: "Woodlands", route_onestop_id: "r-sing~931:962", route: { route_short_name: "962" } },
+            },
+            {
+              service_date: "2026-12-20",
+              departure_time: "14:15:00",
+              departure: { scheduled_utc: "2026-12-20T06:15:00Z" },
+              trip: { trip_headsign: "HarbourFront", route_onestop_id: "r-sing~931:30", route: { route_long_name: "HarbourFront <> Jurong" } },
+            },
+          ],
+        },
       ],
     });
-    const tlText = formatThirdPartyDepartures("Some Stop", tl, now);
-    assert.match(tlText, /transit 962 to Woodlands: in 45 min/);
+    assert.equal(tl.length, 2);
+    assert.equal(tl[0]?.line, "962");
+    assert.equal(tl[0]?.time, "2026-12-20T05:47:00Z", "real-time estimate wins over scheduled");
+    const tlText = formatThirdPartyDepartures("Avila Gardens", tl, now);
+    assert.match(tlText, /transit 962 to Woodlands: in 17 min, platform B2/);
+    assert.match(tlText, /transit HarbourFront <> Jurong to HarbourFront: in 45 min/, "scheduled-only leg still formats");
+    // GTFS local time + timezone fallback when the feed omits UTC instants.
+    const { transitlandGtfsToIso } = await import("../lib/transit");
+    const iso = transitlandGtfsToIso("09:05:00", "2026-12-20", "Asia/Singapore");
+    assert.equal(iso, "2026-12-20T01:05:00Z", "09:05 SGT == 01:05Z");
+    assert.equal(transitlandGtfsToIso("25:30:00", "2026-12-20", "Asia/Singapore"), "2026-12-20T17:30:00Z", "GTFS >24h wraps to next day");
+    assert.equal(transitlandGtfsToIso("09:05:00", "2026-12-20", undefined), null);
   });
 
   it("detectTravelMode reads the phrasing", async () => {

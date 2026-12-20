@@ -76,6 +76,7 @@ export default function HarnessPage() {
   const fpsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const visionHeartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const watchmanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const glanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sosTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const transcriptBoxRef = useRef<HTMLDivElement | null>(null);
@@ -149,14 +150,18 @@ export default function HarnessPage() {
     if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
     reactionTimerRef.current = window.setTimeout(async () => {
       const live = liveRef.current;
-      if (!live || Date.now() - lastReactionCheckAt.current < 15_000) return;
+      // EVERY user turn gets its reaction read (the user's explicit request);
+      // the 6 s guard only stops double-fires when turns flush in a burst.
+      if (!live || Date.now() - lastReactionCheckAt.current < 6_000) return;
       lastReactionCheckAt.current = Date.now();
       const frames = await burstAndSend();
       if (frames.length === 0) return;
       live.sendDirective(
         "You just finished replying and fresh camera frames of the user's reaction are now in your view. " +
-        "Read their reaction: if they seem puzzled, unsure, or like they want more, respond to that. " +
-        "If they look satisfied, stay quiet and keep listening.",
+        "Read their reaction carefully: if they seem puzzled, unsure, dissatisfied, or like they want more, " +
+        "acknowledge it — one short natural sentence responding to what you see. " +
+        "If they look satisfied or are already typing something new, keep quiet and keep listening. " +
+        "Never invent a reaction you cannot actually see.",
       );
       logRow("vision", "reaction_check", "Nyra is reading the user's reaction after her reply");
     }, 2500);
@@ -257,6 +262,10 @@ export default function HarnessPage() {
       clearInterval(watchmanTimerRef.current);
       watchmanTimerRef.current = null;
     }
+    if (glanceTimerRef.current) {
+      clearTimeout(glanceTimerRef.current);
+      glanceTimerRef.current = null;
+    }
     if (sosTimerRef.current) {
       clearInterval(sosTimerRef.current);
       sosTimerRef.current = null;
@@ -335,6 +344,26 @@ export default function HarnessPage() {
         else logRow("vision", "feed_health", "warning: NO frames captured in the last 30 s — camera blocked or tab hidden?", undefined);
         framesSent = 0;
       }, 30_000);
+
+      // 3c) ATTENTION GLANCES — random occasional DELIBERATE looks (2-3 sharp
+      // frames) layered on top of the 2 fps feed, so the user always FEELS
+      // Nyra's eyes on them between messages. The megamind loop above still
+      // decides whether a glance turns into speech; the glance itself is
+      // silent. Each cycle re-randomizes 45-90 s so it never feels like a
+      // metronome.
+      const scheduleGlance = (): void => {
+        glanceTimerRef.current = setTimeout(async () => {
+          try {
+            if (liveRef.current?.isLive() && !speakingRef.current) {
+              const frames = await burstAndSend();
+              logRow("vision", "attention_glance", `Nyra glanced up at the user (${frames.length} sharp frame(s)) — awake, watching`);
+            }
+          } finally {
+            scheduleGlance();
+          }
+        }, 45_000 + Math.random() * 45_000);
+      };
+      scheduleGlance();
 
       // 3b) MEGAMIND BURST — the continuous real-time check: every 2 s a
       // full-resolution frame goes to the watchman (megamind vision ladder,
@@ -463,6 +492,7 @@ export default function HarnessPage() {
       if (visionHeartbeatRef.current) clearInterval(visionHeartbeatRef.current);
       if (sosTimerRef.current) clearInterval(sosTimerRef.current);
       if (reactionTimerRef.current) window.clearTimeout(reactionTimerRef.current);
+      if (glanceTimerRef.current) clearTimeout(glanceTimerRef.current);
       liveRef.current?.close();
       sourceRef.current?.stop();
     };
@@ -597,9 +627,20 @@ export default function HarnessPage() {
     if (!text) return;
     const live = liveRef.current;
     if (live?.isLive()) {
-      live.sendUserText(text);
-      setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role: "user", text: `${text} (typed)` }]);
       setTextInput("");
+      // ATTENTION AT ENTER (the user's request): Nyra deliberately LOOKS at
+      // the user the moment they hit enter. Frames stream BEFORE the text so
+      // her reply starts with them already in view; the 2 fps feed keeps her
+      // watching until the reply is out; the reaction check fires right
+      // after. No directive here — injecting a turn mid-generation barges in
+      // and drains her playback (see speakingRef comment above).
+      lastUserInteractionAt.current = Date.now();
+      void (async () => {
+        const frames = await burstAndSend();
+        logRow("vision", "attention", `Nyra looked at the user as they typed (${frames.length} sharp frame(s)) — watching until her reply is out`);
+        live.sendUserText(text);
+        setTranscript((prev) => [...prev, { id: nextRowId(), ts: new Date().toISOString(), role: "user", text: `${text} (typed)` }]);
+      })();
     } else {
       // No Live session? The mega-mind still answers: router -> agent/fast lane.
       setTextInput("");

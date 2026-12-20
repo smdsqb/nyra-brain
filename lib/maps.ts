@@ -28,7 +28,7 @@ export interface TransitResult {
   raw?: unknown;
 }
 
-import { geocodeText, hereDepartures, parseTransitQuery, resolveStopAnchor, routesApiTransit, transitAppAnswer, transitlandDepartures } from "./transit";
+import { geocodeText, hereDepartures, parseTransitQuery, resolveStopAnchor, routesApiTransit, transitlandDepartures, transitlandRouting } from "./transit";
 
 export { parseTransitQuery };
 
@@ -342,20 +342,6 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
         return { live: true, source: "Transitland v2 (real-time)", answer: tl, raw: notes.slice() };
       }
     }
-    if (key) {
-      const base = process.env.TRANSIT_API_URL?.trim() || "https://external.transitapp.com";
-      try {
-        const answer = await transitAppAnswer(query, { key, base, mapsKey, origin: origin ?? null }, notes);
-        if (answer) {
-          return { live: true, source: "TransitApp v4 (real-time)", answer, raw: notes.slice() };
-        }
-        notes.unshift(`TransitApp v4 (${base}) could not answer`);
-      } catch (err) {
-        notes.unshift(`TransitApp v4 (${base}) failed: ${err instanceof Error ? err.message : String(err).slice(0, 160)}`);
-      }
-    } else {
-      notes.push("TRANSIT_API_KEY not set");
-    }
     const anchor = origin ?? loc?.anchor ?? null;
     if (anchor) {
       const here = await hereDepartures(anchor, from ?? query, notes);
@@ -370,28 +356,10 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
   // JOURNEY ask ("from X to Y"): the og Transit plans it, Google Routes
   // backs it up, and when both fail the user still gets a calm answer.
   // ------------------------------------------------------------------
-  if (key) {
-    const base = process.env.TRANSIT_API_URL?.trim() || "https://external.transitapp.com";
-    try {
-      const answer = await transitAppAnswer(query, { key, base, mapsKey, origin: origin ?? null }, notes);
-      if (answer) {
-        return { live: true, source: "TransitApp v4 (real-time)", answer, raw: notes.slice() };
-      }
-      notes.unshift(`TransitApp v4 (${base}) could not answer`);
-    } catch (err) {
-      notes.unshift(`TransitApp v4 (${base}) failed: ${err instanceof Error ? err.message : String(err).slice(0, 160)}`);
-    }
-  } else {
-    notes.push("TRANSIT_API_KEY not set");
-  }
-  if (!mapsKey) {
-    notes.push("MAPS_API_KEY not set — no Google fallback available");
-    return lastResortTransitAnswer(notes, from);
-  }
   // The explicitly stated "from" wins over the device origin: "from
   // Caldecott" must not start from wherever the phone happens to be.
   let originPoint = origin ?? null;
-  if (from) {
+  if (mapsKey && from) {
     const geoFrom = await geocodeText(from, mapsKey);
     if (geoFrom) originPoint = geoFrom;
   }
@@ -399,7 +367,22 @@ export async function getTransit(query: string, origin?: { lat: number; lng: num
     notes.push("no origin: no device location and no 'from X' in the query — ask the user where they start from");
     return lastResortTransitAnswer(notes, from);
   }
+  // 1) Transitland routing (owner's instruction: og Transit removed for now).
+  //    Outside its transit coverage it returns no itineraries and we fall
+  //    through to Google Routes.
+  if (!mapsKey) {
+    notes.push("MAPS_API_KEY not set — cannot locate the destination; Transitland routing needs lat,lon for both ends");
+    return lastResortTransitAnswer(notes, from);
+  }
   const geoDest = await geocodeText(to, mapsKey);
+  if (!geoDest) {
+    notes.push(`could not locate destination "${to}"`);
+    return lastResortTransitAnswer(notes, from);
+  }
+  const tl = originPoint ? await transitlandRouting(originPoint, geoDest, notes) : null;
+  if (tl) {
+    return { live: true, source: "Transitland routing (real-time)", answer: tl, raw: notes.slice() };
+  }
   const res = await routesApiTransit(mapsKey, { coords: originPoint, text: from ?? "" }, { coords: geoDest, text: to });
   if (res.answer) {
     return { live: true, source: `Google Routes API (new) — ${res.note}`, answer: res.answer };

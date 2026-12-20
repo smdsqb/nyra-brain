@@ -370,26 +370,100 @@ export function parseHereDepartures(json: HereDeparturesResponse): ThirdPartyDep
   return out;
 }
 
+/**
+ * Transitland v2 REST — shapes verified against the official OpenAPI schema
+ * (https://transit.land/api/v2/rest/openapi.json). Departures live at
+ * /rest/stops/{onestop_id}/departures (NOT /rest/departures — that 404s with
+ * a valid key, caught in the 13:55 log). Real-time surfaces as
+ * departure.estimated_utc (with delay/uncertainty/schedule_relationship).
+ */
+interface TransitlandStopTime {
+  scheduled_utc?: string;
+  scheduled_local?: string;
+  estimated_utc?: string;
+  estimated_local?: string;
+  estimated_delay?: number;
+  delay?: number;
+  uncertainty?: number;
+}
+
 interface TransitlandDeparturesResponse {
-  departures?: {
-    departure_time?: string;
-    headsign?: string;
-    stop_route?: { platform_code?: string };
-    trip?: {
-      route?: { short_name?: string; long_name?: string };
-      route_onestop_id?: string;
-    };
+  stops?: {
+    onestop_id?: string;
+    stop_name?: string;
+    platform_code?: string;
+    stop_timezone?: string;
+    departures?: {
+      departure_time?: string;
+      service_date?: string;
+      stop_headsign?: string;
+      schedule_relationship?: string;
+      departure?: TransitlandStopTime;
+      trip?: {
+        trip_headsign?: string;
+        route_onestop_id?: string;
+        route?: { route_short_name?: string; route_long_name?: string };
+      };
+    }[];
   }[];
 }
 
+/** GTFS "HH:MM:SS" (may exceed 24h) + service date + IANA timezone -> ISO instant. */
+export function transitlandGtfsToIso(hhmmss: string, serviceDate: string, timezone?: string): string | null {
+  const m = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(hhmmss);
+  if (!m || !/^(\d{4})-(\d{2})-(\d{2})/.exec(serviceDate) || !timezone) return null;
+  const dayShift = Math.floor(parseInt(m[1] ?? "0", 10) / 24);
+  const hour = parseInt(m[1] ?? "0", 10) % 24;
+  const [, y, mo, d] = /^(\d{4})-(\d{2})-(\d{2})/.exec(serviceDate) ?? [];
+  try {
+    // Interpret the GTFS wall-clock time as-if-UTC, then subtract the local
+    // offset to land on the true instant. Two passes handle DST edges: the
+    // offset is re-read AT the resulting instant and corrected if it moved.
+    const wallAsUtc = Date.UTC(Number(y), Number(mo) - 1, Number(d), hour, Number(m[2]), Number(m[3]));
+    const off = tzOffsetMinutes(timezone, new Date(wallAsUtc));
+    let instant = wallAsUtc - off * 60_000;
+    const off2 = tzOffsetMinutes(timezone, new Date(instant));
+    if (off2 !== off) instant = wallAsUtc - off2 * 60_000;
+    instant += dayShift * 86_400_000;
+    return new Date(instant).toISOString().replace(/\.\d{3}Z$/, "Z");
+  } catch {
+    return null;
+  }
+}
+
+function tzOffsetMinutes(timezone: string, instant: Date): number {
+  try {
+    const dtf = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const parts: Record<string, string> = {};
+    for (const p of dtf.formatToParts(instant)) parts[p.type] = p.value;
+    const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
+    return Math.round((asUtc - instant.getTime()) / 60_000);
+  } catch {
+    return 0;
+  }
+}
+
 export function parseTransitlandDepartures(json: TransitlandDeparturesResponse): ThirdPartyDeparture[] {
-  return (json.departures ?? []).map((d) => ({
-    mode: "transit",
-    line: d.trip?.route?.short_name ?? d.trip?.route?.long_name ?? d.trip?.route_onestop_id?.split(":").pop() ?? "route",
-    headsign: d.headsign ?? null,
-    time: d.departure_time ?? null,
-    platform: d.stop_route?.platform_code ?? null,
-  }));
+  const out: ThirdPartyDeparture[] = [];
+  for (const stop of json.stops ?? []) {
+    for (const d of stop.departures ?? []) {
+      const isCanceled = d.schedule_relationship === "CANCELED" || d.schedule_relationship === "SKIPPED";
+      if (isCanceled) continue;
+      // Real-time instant when the feed publishes one, scheduled otherwise.
+      const time = d.departure?.estimated_utc ?? d.departure?.scheduled_utc
+        ?? transitlandGtfsToIso(d.departure_time ?? "", d.service_date ?? "", stop.stop_timezone);
+      const live = Boolean(d.departure?.estimated_utc) || Boolean(d.schedule_relationship);
+      out.push({
+        mode: "transit",
+        line: d.trip?.route?.route_short_name ?? d.trip?.route?.route_long_name
+          ?? d.trip?.route_onestop_id?.split(":").pop() ?? "route",
+        headsign: d.trip?.trip_headsign ?? d.stop_headsign ?? null,
+        time,
+        platform: stop.platform_code ?? null,
+      });
+    }
+  }
+  return out;
 }
 
 /** Locate the stop an anchor should resolve to: geocode the cleaned text (Maps key, else Nominatim), device origin as fallback. */
@@ -420,28 +494,131 @@ export async function transitlandDepartures(
     return null;
   }
   try {
-    const stopsUrl = `https://transit.land/api/v2/rest/stops?lat=${anchor.lat.toFixed(6)}&lon=${anchor.lng.toFixed(6)}&radius=400&limit=3&apikey=${encodeURIComponent(tlKey)}`;
+    const stopsUrl = `https://transit.land/api/v2/rest/stops?lat=${anchor.lat.toFixed(6)}&lon=${anchor.lng.toFixed(6)}&radius=400&limit=5&apikey=${encodeURIComponent(tlKey)}`;
     const stopsRes = await fetch(stopsUrl, { headers: { Accept: "application/json" } });
-    const stopsJson = (await stopsRes.json().catch(() => ({}))) as { stops?: { onestop_id?: string; name?: string }[]; error?: string };
-    const stop = (stopsJson.stops ?? []).find((st) => st.onestop_id);
-    if (stopsRes.ok && stop?.onestop_id) {
-      const depUrl = `https://transit.land/api/v2/rest/departures?stop=${encodeURIComponent(stop.onestop_id)}&included=route&limit=12&apikey=${encodeURIComponent(tlKey)}`;
-      const depRes = await fetch(depUrl, { headers: { Accept: "application/json" } });
-      const depJson = (await depRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
-      if (depRes.ok) {
-        const text = formatThirdPartyDepartures(stop.name ?? stopText, parseTransitlandDepartures(depJson));
-        if (!text.startsWith("No upcoming")) return text;
-        notes.push(`transitland: stop "${stop.name ?? stop.onestop_id}" answered but nothing departs within 12 h`);
-      } else {
-        notes.push(`transitland departures: HTTP ${depRes.status} ${JSON.stringify(depJson).slice(0, 120)}`);
-      }
-    } else {
+    const stopsJson = (await stopsRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
+    const stops = (stopsJson.stops ?? []).filter((st) => st.onestop_id);
+    if (!stopsRes.ok || stops.length === 0) {
       notes.push(`transitland stops: HTTP ${stopsRes.status} ${stopsJson.error ?? "no stop within 400 m"}`);
+      return null;
     }
+    // Prefer a stop whose name echoes the query (e.g. "Avila Gardens"),
+    // otherwise the closest match Transitland returned first.
+    const qWords = stopText.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
+    const stop = stops.find((st) => {
+      const name = (st.stop_name ?? "").toLowerCase();
+      return qWords.some((w) => name.includes(w)) || qWords.some((w) => w.includes(name) && name.length > 3);
+    }) ?? stops[0]!;
+    const depUrl = `https://transit.land/api/v2/rest/stops/${encodeURIComponent(stop.onestop_id!)}/departures?next=3600&limit=12&apikey=${encodeURIComponent(tlKey)}`;
+    const depRes = await fetch(depUrl, { headers: { Accept: "application/json" } });
+    const depJson = (await depRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
+    if (!depRes.ok) {
+      notes.push(`transitland departures: HTTP ${depRes.status} ${JSON.stringify(depJson).slice(0, 120)}`);
+      return null;
+    }
+    const text = formatThirdPartyDepartures(stop.stop_name ?? stopText, parseTransitlandDepartures(depJson));
+    if (!text.startsWith("No upcoming")) return text;
+    notes.push(`transitland: stop "${stop.stop_name ?? stop.onestop_id}" answered but nothing departs within 12 h`);
   } catch (err) {
     notes.push(`transitland failed: ${err instanceof Error ? err.message : String(err).slice(0, 120)}`);
   }
   return null;
+}
+
+/**
+ * Transitland Interline Routing Platform (/api/v2/routing/otp/plan) — the
+ * journey planner the owner asked for ("transit land can do bus/train routing
+ * too"). OpenAPI-verified: fromPlace/toPlace are lat,lon; itineraries[].legs[]
+ * carry mode/routeShortName/headsign/startTime/realTime. Transit itineraries
+ * are US-focused — outside coverage it returns none and we fall through.
+ */
+interface TransitlandPlanResponse {
+  plan?: {
+    itineraries?: {
+      startTime?: number;
+      endTime?: number;
+      duration?: number;
+      walkDistance?: number;
+      legs?: {
+        mode?: string;
+        transitLeg?: boolean;
+        routeShortName?: string;
+        routeLongName?: string;
+        headsign?: string;
+        startTime?: number;
+        endTime?: number;
+        duration?: number;
+        realTime?: boolean;
+        distance?: number;
+        from?: { name?: string };
+        to?: { name?: string };
+      }[];
+    }[];
+  };
+  error?: string;
+}
+
+export async function transitlandRouting(
+  from: GeoPoint,
+  to: GeoPoint,
+  notes: string[],
+): Promise<string | null> {
+  const tlKey = process.env.TRANSITLAND_API_KEY?.trim();
+  if (!tlKey) {
+    notes.push("transitland routing skipped: TRANSITLAND_API_KEY not set");
+    return null;
+  }
+  try {
+    const url =
+      `https://transit.land/api/v2/routing/otp/plan?fromPlace=${from.lat.toFixed(6)},${from.lng.toFixed(6)}` +
+      `&toPlace=${to.lat.toFixed(6)},${to.lng.toFixed(6)}&maxItineraries=2&apikey=${encodeURIComponent(tlKey)}`;
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const json = (await res.json().catch(() => ({}))) as TransitlandPlanResponse;
+    if (!res.ok) {
+      notes.push(`transitland routing: HTTP ${res.status} ${json.error ?? ""}`.trim().slice(0, 200));
+      return null;
+    }
+    const its = json.plan?.itineraries ?? [];
+    if (its.length === 0) {
+      notes.push("transitland routing: no itineraries (region likely outside transit coverage)");
+      return null;
+    }
+    const now = Date.now();
+    const parts: string[] = [];
+    for (const it of its.slice(0, 2)) {
+      const legs = (it.legs ?? []).filter((l) => l.transitLeg);
+      if (legs.length === 0) continue;
+      const totalMin = it.duration ? Math.round(it.duration / 60) : null;
+      const depMs = it.startTime ?? legs[0]?.startTime;
+      const depBit = depMs ? relDeparture(depMs, now) : "";
+      const chain = legs
+        .slice(0, 3)
+        .map((l) => {
+          const name = l.routeShortName ?? l.routeLongName ?? l.mode ?? "route";
+          const to = l.to?.name ?? l.headsign ?? "";
+          return `${l.mode === "WALK" ? "walk" : "ride"} ${name}${to ? ` to ${to}` : ""}`;
+        })
+        .join(", then ");
+      const walkBit = it.walkDistance ? ` (${Math.round(it.walkDistance)} m walking)` : "";
+      const liveBit = legs.some((l) => l.realTime) ? " — live" : "";
+      parts.push(`about ${totalMin ?? "?"} min${walkBit}: ${chain}${liveBit}${depBit ? `, departing ${depBit}` : ""}`);
+    }
+    if (parts.length === 0) {
+      notes.push("transitland routing: itineraries contained no transit legs");
+      return null;
+    }
+    return parts.join(" · or · ");
+  } catch (err) {
+    notes.push(`transitland routing failed: ${err instanceof Error ? err.message : String(err).slice(0, 120)}`);
+  }
+  return null;
+}
+
+function relDeparture(depMs: number, now: number): string {
+  const m = Math.round((depMs - now) / 60_000);
+  if (m <= 0) return "now";
+  if (m <= 90) return `in ${m} min`;
+  return `at ${new Date(depMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 /** HERE Public Transit v8 departures for an anchor. Null = key unset / no data. */
