@@ -182,7 +182,7 @@ Same pairing pattern as YouTube TV / Bluetooth: the human carries the secret bec
 `lib/megamind.ts` routes every turn to the cheapest lane that can serve it, because the Live model is hard-capped on the free tier (measured on the user's key: 5 RPM / 65K TPM / 20 sessions/day):
 
 - **live** — `gemini-live-1`: camera, surroundings, SOS/verification voice flow. Only lane that sees video.
-- **agent** — `gemini-2.5-flash` (free tier): function-calling loop with full server access (directions, transit, family notifications, memory) + Google Search grounding for the open internet; up to 5 rounds, with a graceful retry if the key rejects search+tools combined.
+- **agent** — DISCOVERY-FILTERED function-calling ladder (official codes, quality-first): `gemini-3.6-flash` → `gemini-3.8-flash` → `gemini-3-flash-preview` → `gemini-helium` → `gemini-4-hydrogen` → flash-lites. Full server access (directions, transit, family notifications, memory) + Google Search grounding; up to 5 rounds; a 429 cools that model 60 s and the next takes over MID-request.
 - **fast** — `gemini-2.5-flash-lite` (free tier): generic questions answered directly at zero Live cost.
 
 The **conductor** (`conductorContext`) injects the same brief into every lane — current time, long-term facts, the last 10 shared turns — so whichever model answers, the user hears one person. Turns are recorded back into `store.conversation`. The persona (`lib/prompts.ts`) explicitly forbids mentioning lanes or models: Nyra is one person on a call with full access. Proactive initiative: `POST /api/proactive` surveys state and composes a nudge or SKIP — no cooldown, real time; the composer itself decides when silence is better. Typed text reaches the free lanes through `POST /api/agent` even with no Live session (the harness text input falls back to it automatically).
@@ -200,7 +200,7 @@ The Live API enforces per-session limits (~15 min audio-only, ~2 min with video 
 
 ## Limitations (honest list)
 
-- **In-memory store** (`lib/store.ts`): schedule/contacts/events/memory/conversation live per serverless instance (globalThis). Perfect for the test harness; production needs a durable store behind the same REST shapes.
+- **Persistent store** (`lib/store.ts`): memory, conversation, schedule, dose records, contacts and pairings SURVIVE restarts — JSON file at `NYRA_DATA_DIR` (default `./data`, falls back to the OS temp dir on read-only serverless FS). Nyra remembers between sessions. Production scale still wants a durable DB behind the same REST shapes.
 - **Contacts are seeded demo config** (Maya / Arjun / Priya, no numbers on file) → fan-out is simulated until real numbers are POSTed and a notify provider is configured (Twilio / Telnyx / Telegram — priority in `lib/channels.ts`).
 - **OSM fallback** uses public Nominatim/OSRM demo servers (rate-limited, no SLA, no traffic data). Add `MAPS_API_KEY` for Google quality + traffic.
 - **Transit**: TransitApp v4 client (search_stops / stop_departures / plan, all real-time); queries like "when is the next bus from A to B" get a full journey plan, plain "when is my bus" gets live stop departures. Every failure is logged with the exact reason (HTTP status, Google error, missing config).

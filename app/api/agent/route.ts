@@ -23,7 +23,7 @@ import {
   routeHeuristic,
   type Lane,
 } from "@/lib/megamind";
-import { AGENT_TEXT_LADDER, TEXT_LADDER, runWithTextModel } from "@/lib/model-router";
+import { resolveLadder, runWithTextModel } from "@/lib/model-router";
 
 const MAX_AGENT_ROUNDS = 5;
 
@@ -66,7 +66,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   const forced = body.lane;
   const { lane, reason, routedBy } = forced ? { lane: forced, reason: "forced by caller", routedBy: "forced" } : pickLane(text);
   const activeLane: Exclude<Lane, "live"> = lane === "fast" ? "fast" : "agent";
-  const ladder = activeLane === "fast" ? TEXT_LADDER : AGENT_TEXT_LADDER;
+  const ladder = await resolveLadder(activeLane === "fast" ? "full" : "agent");
 
   addEvent(store, "system", "megamind_route", `"${text.slice(0, 80)}" -> ${activeLane} (ladder: ${ladder.map((m) => m.model).join(", ")}) via ${routedBy}: ${reason}`);
 

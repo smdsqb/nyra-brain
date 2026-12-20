@@ -1,7 +1,7 @@
 /** /api/contacts — DEVICE CONTRACT endpoint. Family contact list. */
 
 import { NextResponse, type NextRequest } from "next/server";
-import { addEvent, getStore, nextId } from "@/lib/store";
+import { addEvent, getStore, nextId , markDirty } from "@/lib/store";
 import type { Contact } from "@/lib/types";
 
 interface ContactInput {
@@ -55,6 +55,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
   if (replaceFlag) store.contacts = added;
   else store.contacts.push(...added);
+  markDirty();
 
   addEvent(store, "api", "contacts_updated", `Contacts updated: ${store.contacts.map((c) => c.name).join(", ")}`);
   return NextResponse.json({ ok: true, contacts: store.contacts, added, ...(errors.length ? { errors } : {}) });

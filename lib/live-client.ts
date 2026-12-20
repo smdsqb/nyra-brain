@@ -43,8 +43,11 @@ export interface LiveHandlers {
 const IMMEDIATE_SPEAK_TOOLS = new Set(["sos_fall"]);
 
 function visionMediaResolution(): MediaResolution {
-  const name = (process.env.NEXT_PUBLIC_VISION_RESOLUTION ?? "MEDIA_RESOLUTION_MEDIUM") as keyof typeof MediaResolution;
-  return MediaResolution[name] ?? MediaResolution.MEDIA_RESOLUTION_MEDIUM;
+  // LOW default: 2 fps LOW (~33K TPM) fits EVERY ladder model's budget — the
+  // 65K TPM of the GA Live models included. Detail comes from the watchman's
+  // full-resolution bursts (2 s cadence), not the presence feed.
+  const name = (process.env.NEXT_PUBLIC_VISION_RESOLUTION ?? "MEDIA_RESOLUTION_LOW") as keyof typeof MediaResolution;
+  return MediaResolution[name] ?? MediaResolution.MEDIA_RESOLUTION_LOW;
 }
 
 export class NyraLive {
@@ -94,17 +97,18 @@ export class NyraLive {
   async connect(info?: SessionInfo): Promise<void> {
     this.closedByUs = false;
     this.handlers.onConnState("connecting");
-    // LIVE MODEL LADDER: walk the allowlist top-down (1M-TPM native audio
-    // first, unlimited-session Live models next). A model that fails to mint
-    // or open — 429, unknown ID, unsupported config — just moves us down the
-    // list, so Nyra is never voiceless. Proactivity gets one retry without
-    // itself before giving up on that model.
+    // LIVE MODEL LADDER: walk the DISCOVERED candidates top-down (GA
+    // gemini-4-live first, 3.8-live, legacy native-audio, live-1 last). A
+    // model that fails to mint or open — 429, unknown ID, unsupported config
+    // — just moves us down the list, so Nyra is never voiceless. Proactivity
+    // gets one retry without itself before giving up on that model.
     try {
       // First mint carries the DISCOVERED ladder (models.list on the server
       // filters to bidiGenerateContent-capable models that really exist on
       // this key — guessed IDs produced the "not found" storm the user hit).
       let carriedToken: SessionInfo | null = info ?? null;
       let candidates: string[] = info ? [info.model] : LIVE_CANDIDATES;
+      let ladderSource = "env";
       if (!carriedToken) {
         try {
           carriedToken = await this.mintSession();
@@ -113,6 +117,7 @@ export class NyraLive {
           this.handlers.onLog("system", `primary mint failed (${err instanceof Error ? err.message : String(err)}) — walking the env ladder`);
         }
       }
+      this.handlers.onLog("system", `live ladder: ${candidates.join(" → ")}`);
       let lastError = "";
       for (const model of candidates) {
         let token = carriedToken;

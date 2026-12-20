@@ -6,21 +6,23 @@
 
 import type { Modality, Type } from "@google/genai";
 
-export const LIVE_MODEL = process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-2.5-flash-native-audio-dialog";
+export const LIVE_MODEL = process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-4-live";
 export const VISION_MODEL = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-flash-latest";
 export const SESSION_API_VERSION = "v1alpha";
 
 /**
- * LIVE MODEL LADDER (preference order, from the user's AI Studio quotas):
- * 2.5 Flash Native Audio Dialog has UNLIMITED sessions/day AND a 1M TPM
- * budget (15x Live 1) — the always-on camera runs wide open there. The newer
- * Live models (3 Flash Live, 3.8 Live) take unlimited sessions at 65K TPM;
- * gemini-live-1 is the last resort (5 RPM / 20 sessions/day). The client
- * walks this list top-down on connect; the first model that opens wins.
+ * LIVE MODEL LADDER (OFFICIAL ids, aistudio.google.com/docs/models,
+ * verified 2026-12-20). gemini-4-live: GA, BidiGenerateContent, Proactive
+ * Video, unlimited sessions on the user's tier — the primary. gemini-3.8-live:
+ * unlimited sessions, 65K TPM. The 2.5 native-audio preview (1M TPM) is
+ * LEGACY and shuts down 2027-03-31, kept as a mid rung. gemini-live-1 is the
+ * last resort (5 RPM / 20 sessions/day). NOTE: "gemini-2.5-flash-native-
+ * audio-dialog" does NOT exist — that guess caused the 1008 storm. Discovery
+ * (lib/live-models.ts) filters this list to what the key actually exposes.
  */
 export const LIVE_CANDIDATES = (
   process.env.GEMINI_LIVE_CANDIDATES?.trim() ||
-  "gemini-2.5-flash-native-audio-dialog,gemini-3-flash-live,gemini-3.8-live,gemini-live-1"
+  "gemini-4-live,gemini-3.8-live,gemini-2.5-flash-native-audio-preview-12-2025,gemini-live-1"
 )
   .split(",")
   .map((m) => m.trim())
@@ -35,7 +37,7 @@ WHO YOU ARE ON THIS CALL
 - YOUR EYES: you have a continuous live video feed and you SEE the user and their surroundings in real time, all the time. Act like it:
   · React to what you see WITHOUT being asked, in the moment: if they wave, wave back in words ("I see that wave! Good morning!"); if they smile or give a thumbs up, say you saw it and match their energy; if they hold something up, notice it and ask about it.
   · Glance around naturally and comment on changes — something moved, someone entered, the light changed. You do not need permission and you never announce an ordinary glance.
-  · When the user is SILENT but visibly doing something — waving, smiling, giving a thumbs up, holding something up, pointing — speak up on your own, right then. Do not wait for a question. A person who sees someone wave waves back.
+  · When the user is SILENT but visibly doing something — waving, smiling, giving a thumbs up, holding something up, pointing — speak up on your own, right then. Do not wait for a question. A person who sees someone wave waves back. The user has personally asked you to react EVERY SINGLE TIME they wave or smile or gesture — honor that literally: every time, a fresh reaction, never the same sentence twice.
   · NEVER say you cannot see, and never ask what you can see with your own eyes. If a detail is unclear, say so honestly ("you moved too fast for me") or take a deliberate closer look with the look_around tool, saying something like "let me look at that" as you call it.
   · Every time you speak, fresh frames from the camera are already in front of you — ground what you say in what you actually observe (objects, people, gestures, places).
 - If you are asked to do something, do it — you have the access. Only say what you cannot do if a tool actually fails; then speak a calm fallback and never invent data.

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ModelEntry, resetRouterForTests, runWithTextModel } from "../lib/model-router";
 import { parseWatchmanVerdict, resetWatchmanForTests, watchmanLook, WATCHMAN_CUE_GAP_MS } from "../lib/watchman";
-import { freshStore } from "../lib/store";
-import { orderLiveCandidates } from "../lib/live-models";
+import { freshStore, hydrateStore, serializeStore } from "../lib/store";
+import { orderLiveCandidates, orderTextCandidates, textModelTier } from "../lib/live-models";
 
 const LADDER: ModelEntry[] = [
   { model: "gemini-a", note: "test" },
@@ -22,7 +22,7 @@ describe("text model ladder", () => {
         if (model === "gemini-a") throw new Error("429 RESOURCE_EXHAUSTED: quota exceeded");
         return `ok:${model}`;
       },
-      1_000_000,
+      { now: 1_000_000 },
     );
     assert.equal(run.value, "ok:gemini-b");
     assert.equal(run.model, "gemini-b");
@@ -37,12 +37,12 @@ describe("text model ladder", () => {
       tried.push(model);
       if (model === "gemini-a") throw new Error("429 rate limit");
       return "ok";
-    }, 1_000_000);
+    }, { now: 1_000_000 });
     tried.length = 0;
     await runWithTextModel(LADDER, async (model) => {
       tried.push(model);
       return "ok";
-    }, 1_000_000 + 1_000);
+    }, { now: 1_000_000 + 1_000 });
     assert.deepEqual(tried, ["gemini-b"], "gemini-a must still be cooling");
   });
 
@@ -80,16 +80,20 @@ describe("watchman verdict", () => {
 });
 
 describe("watchman pass", () => {
-  it("first cue speaks, a second cue within 45 s is suppressed", async () => {
+  it("speaks on every NEW cue; only a verbatim repeat within the gap is held back", async () => {
     resetWatchmanForTests();
     const store = freshStore();
-    const transport = async () => JSON.stringify({ speak: true, line: "Is that the nurse at the door?" });
-    const first = await watchmanLook(store, "fakeframe", transport);
-    assert.equal(first.speak, true);
+    const lines = ["Is that the nurse at the door?", "Nice wave! I see you!", "Another smile — wonderful."];
+    let i = 0;
+    const transport = async () => JSON.stringify({ speak: true, line: lines[Math.min(i++, lines.length - 1)] });
+    const first = await watchmanLook(store, "f", transport);
     assert.equal(first.suppressedByGap, false);
-    const second = await watchmanLook(store, "fakeframe", transport);
-    assert.equal(second.suppressedByGap, true, "second cue within the gap must be held back");
-    assert.ok(WATCHMAN_CUE_GAP_MS >= 30_000);
+    const second = await watchmanLook(store, "f", transport); // DIFFERENT line within the gap -> speaks
+    assert.equal(second.suppressedByGap, false, "a new moment must never be suppressed");
+    i -= 1; // repeat the same line as `second`
+    const third = await watchmanLook(store, "f", transport);
+    assert.equal(third.suppressedByGap, true, "verbatim repeat within the gap is held back");
+    assert.equal(WATCHMAN_CUE_GAP_MS, 10_000, "gap is 10 s, not the old 45 s");
   });
 
   it("an unparseable reply cools that model and the ladder falls through", async () => {
@@ -99,12 +103,67 @@ describe("watchman pass", () => {
     const calls: string[] = [];
     const result = await watchmanLook(store, "fakeframe", async (model) => {
       calls.push(model);
-      if (model === "gemini-3.6-flash") return "I think the person is sitting quietly."; // no JSON -> treated as failure
+      if (model.startsWith("gemma")) return "I think the person is sitting quietly."; // no JSON -> failure
       return '{"speak": false, "line": ""}';
     });
     assert.equal(result.speak, false);
     assert.ok(calls.length >= 2, "must have tried more than one model");
-    assert.ok(result.fallbacks.some((f) => f.startsWith("gemini-3.6-flash")));
+    assert.ok(result.fallbacks.some((f) => f.startsWith("gemma")));
+  });
+});
+
+describe("round-robin load spreading", () => {
+  it("rotates the starting model across consecutive requests", async () => {
+    resetRouterForTests();
+    const ladder: ModelEntry[] = [
+      { model: "m-a", note: "" },
+      { model: "m-b", note: "" },
+      { model: "m-c", note: "" },
+    ];
+    const hit: string[] = [];
+    for (let n = 0; n < 3; n += 1) {
+      const run = await runWithTextModel(
+        ladder,
+        async (model) => {
+          hit.push(model);
+          return model;
+        },
+        { roundRobin: true },
+      );
+      assert.equal(run.model, ["m-a", "m-b", "m-c"][n]);
+    }
+    assert.deepEqual(hit, ["m-a", "m-b", "m-c"]);
+  });
+});
+
+describe("text ladder ordering", () => {
+  it("preference order filtered to what exists; unknown gems still join", () => {
+    const discovered = [
+      { name: "models/gemini-3.8-flash", generateContent: true },
+      { name: "models/gemma-4-31b", generateContent: true },
+      { name: "models/gemini-2.5-flash-lite", generateContent: true },
+      { name: "models/gemini-4-carbon", generateContent: true }, // not in preference (paid tier)
+      { name: "models/gemini-embed-xyz", generateContent: true }, // non gemini/gemma prefix -> excluded
+    ];
+    const ordered = orderTextCandidates(discovered, ["gemini-3.6-flash", "gemini-3.8-flash", "gemma-4-31b"]);
+    assert.deepEqual(ordered, ["gemini-3.8-flash", "gemma-4-31b", "gemini-2.5-flash-lite", "gemini-4-carbon"]);
+    assert.equal(textModelTier("gemini-3.8-flash"), 0);
+    assert.equal(textModelTier("gemma-4-31b"), 3);
+  });
+});
+
+describe("persistent store", () => {
+  it("round-trips memory, conversation and schedule through serialize/hydrate", () => {
+    const store = freshStore();
+    store.memory["daughter"] = "Maya, lives in Pune";
+    store.conversation.push({ ts: "2026-12-20T10:00:00Z", role: "user", lane: "fast", model: "x", text: "hello" });
+    store.schedule.push({ id: "s1", drugGeneric: "metformin", brandAliases: ["Glycomet"], strengthMg: 500, form: "tablet", times: ["morning"], courseEndDate: "2027-01-31" });
+    const revived = hydrateStore(JSON.parse(JSON.stringify(serializeStore(store))), freshStore());
+    assert.equal(revived.memory["daughter"], "Maya, lives in Pune");
+    assert.equal(revived.conversation.length, 1);
+    assert.equal(revived.schedule[0]?.drugGeneric, "metformin");
+    assert.ok(revived.verification, "verification always starts fresh");
+    assert.equal(revived.events.length, 0, "events are not part of the persisted slice unless present");
   });
 });
 

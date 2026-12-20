@@ -12,7 +12,7 @@
 
 import { Type, type Tool } from "@google/genai";
 import { getDirections, getTransit } from "./maps";
-import { addEvent, type NyraStore } from "./store";
+import { addEvent, type NyraStore , markDirty } from "./store";
 import { pushNotification } from "./notify";
 import type { NotificationType, Severity } from "./types";
 
@@ -121,6 +121,7 @@ export async function executeAgentTool(
       const key = String(args.key ?? "");
       const value = String(args.value ?? "");
       store.memory[key] = value;
+      markDirty();
       addEvent(store, "api", "agent_memory_set", `${key} = ${value}`);
       return { ok: true, remembered: { key, value } };
     }

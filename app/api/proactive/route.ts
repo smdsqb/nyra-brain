@@ -14,7 +14,7 @@ import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
 import { conductorContext } from "@/lib/megamind";
-import { TEXT_LADDER, runWithTextModel } from "@/lib/model-router";
+import { resolveLadder, runWithTextModel } from "@/lib/model-router";
 import { PROACTIVE_INSTRUCTION } from "@/lib/prompts";
 
 export const runtime = "nodejs";
@@ -80,7 +80,8 @@ export async function POST(): Promise<NextResponse> {
 
   const ai = new GoogleGenAI({ apiKey });
   try {
-    const run = await runWithTextModel(TEXT_LADDER, (fastModel) =>
+    const fastLadder = await resolveLadder("full");
+    const run = await runWithTextModel(fastLadder, (fastModel) =>
       ai.models.generateContent({
         model: fastModel,
         contents: [

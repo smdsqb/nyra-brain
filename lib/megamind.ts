@@ -23,7 +23,7 @@
  */
 
 import type { ConversationTurn } from "./types";
-import type { NyraStore } from "./store";
+import { markDirty, type NyraStore } from "./store";
 
 export type Lane = "live" | "agent" | "fast";
 
@@ -33,7 +33,7 @@ export const TTS_MODEL = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-2.5-fla
 export const TTS_VOICE = process.env.GEMINI_TTS_VOICE?.trim() || "Kore"; // matches the Live voice
 
 export const LANE_MODEL_LABEL: Record<Lane, string> = {
-  live: "Live ladder (2.5 native audio -> 3 Flash Live -> 3.8 Live -> Live 1)",
+  live: "Live ladder (4-live -> 3.8-live -> native-audio-preview -> live-1)",
   agent: "agent ladder (flash models, tools + internet)",
   fast: "fast ladder (all text models, no tools)",
 };
@@ -83,6 +83,7 @@ const MAX_TURNS = 24;
 
 export function pushTurn(store: NyraStore, turn: ConversationTurn): void {
   store.conversation.push(turn);
+  markDirty();
   if (store.conversation.length > MAX_TURNS) {
     store.conversation.splice(0, store.conversation.length - MAX_TURNS);
   }

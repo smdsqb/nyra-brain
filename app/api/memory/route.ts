@@ -4,7 +4,7 @@
  */
 
 import { NextResponse, type NextRequest } from "next/server";
-import { addEvent, getStore } from "@/lib/store";
+import { addEvent, getStore , markDirty } from "@/lib/store";
 
 export async function GET(): Promise<NextResponse> {
   const store = getStore();
@@ -26,6 +26,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "memory full (50 keys)" }, { status: 400 });
   }
   store.memory[key] = value;
+  markDirty();
   addEvent(store, "api", "memory_set", `${key} = ${value}`);
   return NextResponse.json({ ok: true, memory: store.memory });
 }

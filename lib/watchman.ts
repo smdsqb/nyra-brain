@@ -1,24 +1,26 @@
 /**
- * lib/watchman.ts — the megamind's peripheral vision.
+ * lib/watchman.ts — the megamind's peripheral vision, CONTINUOUS and REACTIVE.
  *
- * The browser bursts a full-resolution frame to /api/watchman every 2.5 s.
- * A vision-capable model (Gemma 4 / flash-lite ladder) looks at it with the
- * conductor context and answers STRICT JSON: speak only when something
- * actually deserves Nyra's voice, else stay silent. This is what makes her
- * feel present — she notices, she doesn't wait to be asked.
+ * The browser bursts a full-resolution frame to /api/watchman every 2 s
+ * (gated by a frame-diff so static scenes cost nothing). A vision-capable
+ * model — volume-first ladder: gemma-4 30 RPM / 14.4K RPD, then flash-lites —
+ * looks at it with the conductor context and answers STRICT JSON. The user's
+ * explicit requirement: EVERY wave, EVERY smile, EVERY gesture gets a spoken
+ * reaction, every time. The 10 s gap only suppresses VERBATIM repeats of the
+ * same line, not new moments.
  */
 
-import { TEXT_LADDER, isQuotaError, runWithTextModel } from "./model-router";
+import { isQuotaError, resolveLadder, runWithTextModel } from "./model-router";
 import type { NyraStore } from "./store";
 
-export const WATCHMAN_LADDER = TEXT_LADDER;
-
-/** Minimum gap between two spoken cues — the watchman observes continuously but never nags. */
-export const WATCHMAN_CUE_GAP_MS = 45_000;
+/** Minimum gap between two IDENTICAL spoken cues — new moments always speak. */
+export const WATCHMAN_CUE_GAP_MS = 10_000;
 let lastCueAt = 0;
+let lastCueLine = "";
 
 export function resetWatchmanForTests(): void {
   lastCueAt = 0;
+  lastCueLine = "";
 }
 
 export interface WatchmanVerdict {
@@ -30,21 +32,16 @@ export function watchmanSystemInstruction(): string {
   return [
     "You are the peripheral vision of Nyra, a warm voice companion for an elderly person. You receive one camera frame and brief context.",
     "Decide whether Nyra should SPEAK RIGHT NOW about what she sees. Answer ONLY compact JSON: {\"speak\": true|false, \"line\": \"...\"}",
-    "Speak (speak=true) ONLY for moments that genuinely deserve her voice:",
-    "- the user waves, gestures for attention, or seems to be showing her something",
-    "- signs of distress or danger: apparent fall, clutching chest, lying on the floor, smoke, an open flame with nobody near it",
-    "- the user holds medicine, a bottle or paperwork up toward the camera",
-    "- someone new enters the room, or the user appears confused, lost or upset",
-    "- a major change: lights just went off, a door opened, the user left the frame for a long time",
-    "Stay silent (speak=false) for anything routine: sitting, watching TV, eating, reading, walking around, an unchanged room, or an unclear/dark frame.",
-    "When speaking, `line` is what Nyra says out loud: at most 20 words, warm and natural, first person, no lists, no emoji, no stage directions.",
-    "Never describe the scene in `line` like a caption; speak as Nyra herself.",
+    "THE CORE RULE: the user has explicitly asked Nyra to react EVERY TIME they wave, smile, give a thumbs up, or gesture at her. Every single time. If the frame shows a wave, a smile, a thumbs-up, a nod, a point, a gesture for attention, or the user showing her an object — speak, with a fresh, warm, natural reaction.",
+    "Also speak for: signs of distress or danger (apparent fall, clutching chest, lying on the floor, smoke, open flame with nobody near); medicine, bottles or paperwork held toward the camera; a new person entering the room; the user appearing confused, lost or upset; major scene changes (lights off, door opening, the user leaving the frame).",
+    "Stay silent (speak=false) ONLY for static, unchanged scenes with no gesture and no notable event: sitting still, reading, watching TV, an empty or dark or unclear frame.",
+    "Vary your words — the context lists what Nyra recently said; never repeat it. `line` is what she says out loud: at most 18 words, warm, first person, no lists, no emoji, no stage directions, never a scene caption.",
   ].join(" ");
 }
 
 export function watchmanUserPrompt(store: NyraStore, now = new Date()): string {
   const turns = store.conversation
-    .slice(-4)
+    .slice(-6)
     .map((t) => `${t.role === "user" ? "USER" : "NYRA"}: ${t.text}`)
     .join(" | ");
   const memory = Object.entries(store.memory)
@@ -55,7 +52,7 @@ export function watchmanUserPrompt(store: NyraStore, now = new Date()): string {
   return [
     `Time: ${ist} IST.`,
     memory ? `Known facts: ${memory}.` : "",
-    turns ? `Recent conversation: ${turns}.` : "",
+    turns ? `Nyra's recent lines (vary your wording; do not repeat these): ${turns}.` : "",
     "Look at the attached frame. Reply with the JSON verdict only.",
   ]
     .filter(Boolean)
@@ -77,6 +74,10 @@ export function parseWatchmanVerdict(text: string): WatchmanVerdict | null {
   }
 }
 
+function normalizeLine(line: string): string {
+  return line.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+}
+
 export function watchmanCoolingDown(now = Date.now()): boolean {
   return now - lastCueAt < WATCHMAN_CUE_GAP_MS;
 }
@@ -84,7 +85,7 @@ export function watchmanCoolingDown(now = Date.now()): boolean {
 export interface WatchmanResult extends WatchmanVerdict {
   model: string;
   fallbacks: string[];
-  /** true when a verdict wanted to speak but the 45 s gap suppressed it. */
+  /** true when a verdict repeated the immediately-preceding line within the gap. */
   suppressedByGap?: boolean;
 }
 
@@ -104,7 +105,7 @@ const geminiTransport: WatchmanTransport = async (model, frameBase64, prompt, sy
         parts: [{ inlineData: { mimeType: "image/jpeg", data: frameBase64 } }, { text: prompt }],
       },
     ],
-    config: { systemInstruction: system, temperature: 0.2 },
+    config: { systemInstruction: system, temperature: 0.4 },
   });
   return (
     (resp.candidates?.[0]?.content?.parts ?? [])
@@ -123,28 +124,37 @@ export async function watchmanLook(
   frameBase64: string,
   transport: WatchmanTransport = geminiTransport,
 ): Promise<WatchmanResult> {
+  const ladder = await resolveLadder("watchman");
   const system = watchmanSystemInstruction();
   const prompt = watchmanUserPrompt(store);
+  // Round-robin the ladder start so the burst cadence spreads across ALL the
+  // key's models (gemma's 30 RPM alone covers the 2 s cadence; together with
+  // the lites and flashes the sustained rate roughly triples).
   const run = await runWithTextModel(
-    WATCHMAN_LADDER,
+    ladder,
     async (model) => {
       const text = await transport(model, frameBase64, prompt, system);
       const verdict = parseWatchmanVerdict(text);
       if (!verdict) throw new Error(`unparseable watchman reply: ${text.slice(0, 120)}`);
       return verdict;
     },
-    Date.now(),
-    // A model that ignores the JSON contract gets cooled down too — the next
-    // model in the ladder may format correctly.
-    (err) => isQuotaError(err) || /unparseable watchman reply/i.test(err instanceof Error ? err.message : String(err)),
+    {
+      roundRobin: true,
+      // A model that ignores the JSON contract gets cooled down too — the
+      // next model in the ladder may format correctly.
+      retryOn: (err) =>
+        isQuotaError(err) || /unparseable watchman reply/i.test(err instanceof Error ? err.message : String(err)),
+    },
   );
   const now = Date.now();
   let suppressedByGap = false;
   if (run.value.speak) {
-    if (watchmanCoolingDown(now)) {
-      suppressedByGap = true;
+    const duplicate = normalizeLine(run.value.line) === normalizeLine(lastCueLine);
+    if (duplicate && watchmanCoolingDown(now)) {
+      suppressedByGap = true; // same words within 10 s — hold it back
     } else {
       lastCueAt = now;
+      lastCueLine = run.value.line;
     }
   }
   return { ...run.value, model: run.model, fallbacks: run.fallbacks, suppressedByGap };

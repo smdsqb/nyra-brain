@@ -292,16 +292,48 @@ export default function HarnessPage() {
         framesSent = 0;
       }, 30_000);
 
-      // 3b) MEGAMIND BURST: every 2.5 s a full-resolution frame goes to the
-      // watchman (megamind vision ladder). The megamind decides whether what
-      // it sees deserves Nyra's voice RIGHT NOW — a wave, medicine held up, a
-      // fall, someone entering — and speaks through the live session itself.
-      // This is Nyra noticing the world without being asked.
+      // 3b) MEGAMIND BURST — the continuous real-time check: every 2 s a
+      // full-resolution frame goes to the watchman (megamind vision ladder,
+      // gemma-first round-robin). A scene-change gate (48x27 pixel diff)
+      // makes static scenes FREE, so changed frames get the quota: gestures,
+      // movements, new people, lights. The megamind decides whether what it
+      // sees deserves Nyra's voice RIGHT NOW and speaks through the live
+      // session itself. She reacts to every wave, every smile, every gesture.
+      const diffCanvas = document.createElement("canvas");
+      diffCanvas.width = 48;
+      diffCanvas.height = 27;
+      const diffCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
+      let lastDiff: Uint8ClampedArray | null = null;
+      let lastBurstAt = 0;
+      const sceneChanged = (): boolean => {
+        const v = videoRef.current;
+        if (!v || v.readyState < 2 || !diffCtx) return true;
+        try {
+          diffCtx.drawImage(v, 0, 0, 48, 27);
+          const cur = diffCtx.getImageData(0, 0, 48, 27).data;
+          if (!lastDiff) {
+            lastDiff = new Uint8ClampedArray(cur);
+            return true;
+          }
+          let sum = 0;
+          for (let i = 0; i < cur.length; i += 4) {
+            sum += Math.abs((cur[i] ?? 0) - (lastDiff[i] ?? 0)) + Math.abs((cur[i + 1] ?? 0) - (lastDiff[i + 1] ?? 0)) + Math.abs((cur[i + 2] ?? 0) - (lastDiff[i + 2] ?? 0));
+          }
+          lastDiff = new Uint8ClampedArray(cur);
+          // Mean channel delta: >4 is real motion, below is sensor noise.
+          return sum / ((cur.length / 4) * 3) > 4;
+        } catch {
+          return true; // diff failure must never suppress the megamind
+        }
+      };
       let burstBusy = false;
       watchmanTimerRef.current = setInterval(async () => {
         if (burstBusy) return;
         burstBusy = true;
         try {
+          const changed = sceneChanged();
+          if (!changed && Date.now() - lastBurstAt < 30_000) return; // static scene — free
+          lastBurstAt = Date.now();
           const f = sourceRef.current?.captureFrame();
           if (!f) return;
           const res = await fetch("/api/watchman", {
@@ -319,7 +351,7 @@ export default function HarnessPage() {
         } finally {
           burstBusy = false;
         }
-      }, 2500);
+      }, 2000);
 
       // 4) SOS cancel-window ticker
       sosTimerRef.current = setInterval(() => setSosWindow(Boolean(sosRef.current?.cancelOpen())), 1000);

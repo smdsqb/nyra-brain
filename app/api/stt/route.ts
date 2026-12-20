@@ -9,7 +9,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { AGENT_TEXT_LADDER, runWithTextModel } from "@/lib/model-router";
+import { resolveLadder, runWithTextModel } from "@/lib/model-router";
 
 export const runtime = "nodejs";
 
@@ -31,7 +31,8 @@ export async function POST(request: Request): Promise<NextResponse> {
   const store = getStore();
   const ai = new GoogleGenAI({ apiKey });
   try {
-    const run = await runWithTextModel(AGENT_TEXT_LADDER, (ladderModel) =>
+    const sttLadder = await resolveLadder("agent");
+    const run = await runWithTextModel(sttLadder, (ladderModel) =>
       ai.models.generateContent({
         model: ladderModel,
         contents: [

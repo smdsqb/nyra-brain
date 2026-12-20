@@ -1,7 +1,7 @@
 /** /api/schedule — DEVICE CONTRACT endpoint. Medication schedule store. */
 
 import { NextResponse, type NextRequest } from "next/server";
-import { addEvent, getStore, nextId, type NyraStore } from "@/lib/store";
+import { addEvent, getStore, nextId, type NyraStore , markDirty } from "@/lib/store";
 import type { DoseTime, ScheduleItem } from "@/lib/types";
 
 interface ScheduleInput {
@@ -65,6 +65,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       continue;
     }
     store.schedule.push(parsed.item);
+    markDirty();
     added.push(parsed.item);
   }
 
