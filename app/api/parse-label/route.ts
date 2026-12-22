@@ -157,7 +157,7 @@ async function parseWithModel(ai: GoogleGenAI, visionModel: string, frames: stri
       match.line = `${match.line} Note: that strength is not one this medicine officially comes in — please double-check it with the pharmacist.`;
     }
     addEvent(store, "api", "label_parsed", `Vision parse: ${parsed.drug_name} ${parsed.strength_text} (quality: ${parsed.image_quality}; matched: ${match.matched ? `${match.item?.drugGeneric} via ${match.via}` : "no"}${registry ? "; registry: yes" : "; registry: no"})`, "info", { parse: parsed as unknown as Record<string, unknown>, match, registry });
-    return NextResponse.json({ ok: true, parse: parsed, match, registry, registryStats: registryStats(), model: visionModel });
+    return NextResponse.json({ ok: true, parse: parsed, match, registry, registryStats: await registryStats(), model: visionModel });
   } catch (err) {
     throw err; // the ladder in the caller decides whether to try the next model
   }

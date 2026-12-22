@@ -10,7 +10,7 @@ import { describe, it } from "node:test";
 import { lookupMedicineBundle, verifyStrength, type RegistryHit } from "../lib/medicines";
 import { existsSync } from "node:fs";
 
-const REGISTRY_PRESENT = existsSync("data/medicines.registry.json.gz");
+const REGISTRY_PRESENT = existsSync("public/medicines.registry.json.gz");
 
 function hit(overrides: Partial<RegistryHit> = {}): RegistryHit {
   return {
@@ -41,7 +41,7 @@ describe("medicines registry", () => {
     assert.equal(verifyStrength(hit({ strengths: ["0.5%"] }), 5), null);
   });
 
-  it("bundle lookup finds canonical drugs and brands in the government registry", { skip: !REGISTRY_PRESENT }, () => {
+  it("bundle lookup finds canonical drugs and brands in the government registry", { skip: !REGISTRY_PRESENT }, async () => {
     // The prescribable bundle is US-named: acetaminophen (paracetamol's US
     // name resolves via the LIVE RxNav chain at runtime, not the bundle).
     for (const [name, expect] of [
@@ -51,19 +51,19 @@ describe("medicines registry", () => {
       ["metformin", /metformin/i],
       ["amlodipine 5 mg", /amlodipine/i],
     ] as const) {
-      const hits = lookupMedicineBundle(name);
+      const hits = await lookupMedicineBundle(name);
       assert.ok(hits.length > 0, `expected a registry hit for ${name}`);
       assert.match(hits[0]!.displayName, expect as RegExp);
     }
   });
 
-  it("strength-aware ranking puts the printed strength first", { skip: !REGISTRY_PRESENT }, () => {
-    const hits = lookupMedicineBundle("amlodipine", 3, 5);
+  it("strength-aware ranking puts the printed strength first", { skip: !REGISTRY_PRESENT }, async () => {
+    const hits = await lookupMedicineBundle("amlodipine", 3, 5);
     assert.ok(hits[0]!.strengths.some((st) => /5/.test(st)), `top hit should be the 5 mg product, got ${hits[0]!.displayName}`);
   });
 
-  it("bundle lookup returns nothing for nonsense and empty input", { skip: !REGISTRY_PRESENT }, () => {
-    assert.deepEqual(lookupMedicineBundle(""), []);
-    assert.ok(lookupMedicineBundle("zzqxvv totally not a drug 7732").length <= 1);
+  it("bundle lookup returns nothing for nonsense and empty input", { skip: !REGISTRY_PRESENT }, async () => {
+    assert.deepEqual(await lookupMedicineBundle(""), []);
+    assert.ok((await lookupMedicineBundle("zzqxvv totally not a drug 7732")).length <= 1);
   });
 });
