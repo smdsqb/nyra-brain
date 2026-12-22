@@ -240,7 +240,10 @@ export async function routesApiDirections(
     // Routes rejects departureTime under TRAFFIC_UNAWARE (its default when
     // routingPreference is omitted) — declare TRAFFIC_AWARE explicitly.
     body.routingPreference = "TRAFFIC_AWARE";
-    body.departureTime = new Date().toISOString(); // live traffic
+    // +60 s margin: Google rejects departureTime judged not-future, and the
+    // server clock can trail Google's by a second or two ("Timestamp must be
+    // set to a future time." — caught on prod right after the TRAFFIC_UNAWARE fix).
+    body.departureTime = new Date(Date.now() + 60_000).toISOString();
   }
   // Only paths that exist in the response schema (the transit lesson learned).
   const FIELD_MASK =
