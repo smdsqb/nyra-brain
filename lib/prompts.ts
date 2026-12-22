@@ -7,15 +7,17 @@
 import type { Modality, Type } from "@google/genai";
 
 export const LIVE_MODEL = process.env.GEMINI_LIVE_MODEL?.trim() || "gemini-4-live";
-export const VISION_MODEL = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-2.5-flash";
+export const VISION_MODEL = process.env.GEMINI_VISION_MODEL?.trim() || "gemini-3.5-flash-lite";
 /**
- * Vision model ladder: the alias "gemini-flash-latest" vanished from the key
- * (404 "not found for API version v1" — caught on prod while verifying the
- * medicine registry). Callers try these in order; env override wins alone.
+ * Vision model ladder: "gemini-flash-latest" vanished (404 not found for API
+ * version v1) and "gemini-2.5-flash" is "no longer available to new users" —
+ * Google's error names gemini-3.5-flash-lite as the replacement (caught on
+ * prod while verifying the medicine registry). Callers try these in order;
+ * env override wins alone.
  */
 export const VISION_MODEL_LADDER = process.env.GEMINI_VISION_MODEL?.trim()
   ? [process.env.GEMINI_VISION_MODEL.trim()]
-  : [VISION_MODEL, "gemini-flash-latest", "gemini-2.0-flash", "gemini-1.5-flash"];
+  : [VISION_MODEL, "gemini-flash-latest", "gemini-3.5-flash", "gemini-2.0-flash"];
 export const SESSION_API_VERSION = "v1alpha";
 
 /**

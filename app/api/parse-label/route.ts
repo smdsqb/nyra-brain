@@ -98,7 +98,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       // only a missing/unsupported model moves down the ladder; other
       // failures (bad frames, quota shape) are surfaced immediately
       const msg = err instanceof Error ? err.message : String(err);
-      if (!/not found|not supported|unsupported/i.test(msg)) break;
+      if (!/not[ _-]found|not[ _-]supported|unsupported|no longer available|decommissioned|invalid/i.test(msg)) break;
     }
   }
   const message = lastErr instanceof Error ? lastErr.message : String(lastErr);
