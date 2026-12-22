@@ -142,7 +142,18 @@ async function parseWithModel(ai: GoogleGenAI, visionModel: string, frames: stri
       try {
         const hits = await identifyMedicine(parsed.drug_name, printedMg);
         if (hits[0]) {
-          registry = { ...hits[0], strengthOk: verifyStrength(hits[0], printedMg) };
+          // Verify against ANY sibling candidate's official strengths: the
+          // top hit may be the bare brand concept (no strength list) while a
+          // sibling product entry carries [2.5MG,5MG,10MG] — a printed 7.5 mg
+          // is not in ANY official Norvasc product and must read as false.
+          let strengthOk = verifyStrength(hits[0], printedMg);
+          if (strengthOk === null) {
+            for (const h of hits.slice(1)) {
+              strengthOk = verifyStrength(h, printedMg);
+              if (strengthOk !== null) break;
+            }
+          }
+          registry = { ...hits[0], strengthOk };
         }
       } catch {
         /* registry down — the schedule verdict above still stands */
