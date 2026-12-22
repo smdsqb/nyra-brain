@@ -186,7 +186,7 @@ interface RoutesDirectionsResponse {
       distance?: { text?: string };
       duration?: { text?: string };
     };
-    legs?: { steps?: { navigationInstruction?: string; distanceMeters?: number }[] }[];
+    legs?: { steps?: { navigationInstruction?: { instructions?: string; maneuver?: string }; distanceMeters?: number }[] }[];
   }[];
   error?: { message?: string; details?: unknown[] };
 }
@@ -270,7 +270,12 @@ export async function routesApiDirections(
     const steps = rawSteps
       .slice(0, 12)
       .map((st) => {
-        const verb = INSTRUCTION_WORDS[st.navigationInstruction ?? ""] ?? "Continue";
+        // navigationInstruction is an OBJECT: { instructions, maneuver } —
+        // keying INSTRUCTION_WORDS by the whole object produced "Continue"
+        // for every step (the 25-min route with twelve "Continue"s).
+        const ni = st.navigationInstruction ?? {};
+        const verb = ni.instructions?.trim()
+          || INSTRUCTION_WORDS[ni.maneuver ?? ""] ?? "Continue";
         const d = st.distanceMeters !== undefined ? ` (${km(st.distanceMeters)})` : "";
         return `${verb}${d}.`;
       });
