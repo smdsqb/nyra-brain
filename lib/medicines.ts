@@ -20,9 +20,8 @@
  */
 
 import { gunzipSync } from "node:zlib";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { normalizeDrugName, parseStrengthMg } from "./label-match";
+import { REGISTRY_B64 } from "./data/medicines.registry.b64";
 
 export interface RegistryHit {
   /** Official display name as printed in the registry. */
@@ -62,8 +61,10 @@ function loadRegistry(): { entries: RawEntry[]; byName: Map<string, number[]>; b
   if (loaded) return loaded;
   const empty = { entries: [] as RawEntry[], byName: new Map<string, number[]>(), byToken: new Map<string, number[]>() };
   try {
-    // Static path so Next's serverless file tracer keeps the asset.
-    const gz = readFileSync(path.join(process.cwd(), "data", "medicines.registry.json.gz"));
+    // Base64-embedded (lib/data/medicines.registry.b64.ts): part of the
+    // compiled bundle, immune to serverless file-tracing gaps — the traced
+    // standalone .gz never reached the deployed lambda.
+    const gz = Buffer.from(REGISTRY_B64, "base64");
     const entries = JSON.parse(gunzipSync(gz).toString("utf8")) as RawEntry[];
     const byName = new Map<string, number[]>();
     const byToken = new Map<string, number[]>();
