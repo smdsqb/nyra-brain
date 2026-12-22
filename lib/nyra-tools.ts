@@ -279,6 +279,31 @@ interface ContactListResponse {
   contacts?: { id: string; name: string; relation: string; phone: string | null }[];
 }
 
+/**
+ * Device location for live-session tool calls, FAST: the Live model holds
+ * its turn open while this runs, and Gemini gives up waiting around 8 s.
+ * 2.5 s cap + a 2 min cached position keeps the whole tool round-trip inside
+ * that budget. Named origins ("from X") skip this entirely.
+ */
+function deviceOriginFast(): Promise<{ lat: number; lng: number } | null> {
+  return new Promise((resolve) => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) return resolve(null);
+    let done = false;
+    const finish = (v: { lat: number; lng: number } | null) => {
+      if (!done) {
+        done = true;
+        resolve(v);
+      }
+    };
+    navigator.geolocation.getCurrentPosition(
+      (pos) => finish({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => finish(null),
+      { timeout: 2500, maximumAge: 120_000 },
+    );
+    setTimeout(() => finish(null), 2600);
+  });
+}
+
 export function createToolExecutor(deps: ExecutorDeps) {
   const { ctx, verification, sos, onReadAloud, onLookAround } = deps;
   const unknownCallAttempts = new Map<string, number>();
@@ -422,22 +447,21 @@ export function createToolExecutor(deps: ExecutorDeps) {
 
       case "get_directions": {
         const destination = String(args.destination ?? "").trim();
-        const origin = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
-          if (typeof navigator === "undefined" || !navigator.geolocation) return resolve(null);
-          navigator.geolocation.getCurrentPosition(
-            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-            () => resolve(null),
-            { timeout: 5000, maximumAge: 60000 },
-          );
-        });
+        const originText = String(args.origin ?? "").trim();
+        const origin = originText ? null : await deviceOriginFast();
         const res = await fetchJson<{ ok: boolean; source: string; summary: string; steps: string[]; traffic: string; error?: string }>("/api/directions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ destination, origin }),
+          body: JSON.stringify({ destination, origin, originText: originText || undefined }),
         });
         ctx.log("maps", "directions", `"${destination}" via ${res.source}: ${res.ok ? res.summary : res.error}`, { steps: res.steps });
         if (!res.ok) {
-          return { ok: false, error: res.error ?? "No route found.", instruction: "Speak the error calmly and ask where they want to start from." };
+          return {
+            ok: false,
+            error: res.error ?? "No route found.",
+            instruction:
+              "Be brief and useful, not apologetic: say which part failed in plain words, then EITHER ask for the missing start point once OR give your best general guidance (main road, MRT line, rough direction) clearly labelled as from your own knowledge, not live data. Do not repeat a bare 'I could not pull it up'.",
+          };
         }
         return {
           ok: true,
@@ -446,22 +470,16 @@ export function createToolExecutor(deps: ExecutorDeps) {
           summary: res.summary,
           steps: res.steps,
           instruction:
-            "Speak the steps senior-calm: short sentences, one turn or landmark at a time, no jargon. Mention live traffic only if traffic === 'available'.",
+            "REAL route data just arrived — give it, do not apologise for it and do not say you could not fetch directions. Speak senior-calm: total time first, then the first 2-3 steps, one turn or landmark at a time, no jargon. Offer the rest. Mention live traffic only if traffic === 'available'.",
         };
       }
 
       case "get_transit": {
         const query = String(args.query ?? "").trim();
         // Device location as origin (the query's "from X" wins if present —
-        // the server parses it out).
-        const origin = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
-          if (typeof navigator === "undefined" || !navigator.geolocation) return resolve(null);
-          navigator.geolocation.getCurrentPosition(
-            (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-            () => resolve(null),
-            { timeout: 5000, maximumAge: 60000 },
-          );
-        });
+        // the server parses it out). Capped at 2.5 s: the Live model is
+        // holding its turn open for this answer.
+        const origin = await deviceOriginFast();
         const res = await fetchJson<{ live: boolean; source: string; answer: string | null; note?: string }>("/api/transit", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -482,10 +500,16 @@ export function createToolExecutor(deps: ExecutorDeps) {
             live: false,
             note: res.note,
             instruction:
-              "Live timing is unavailable right now. Say clearly that live timing is unavailable. You may share only general schedule knowledge if you genuinely have it, without any invented times.",
+              "NO live data this time. Be honest but NOT apologetic and do not say 'I could not pull it up' twice for the same ask: name what the feeds did not have in one short clause, then give genuinely known general guidance clearly labelled as from your own knowledge (typical frequency, line names) WITHOUT invented times, and one concrete next step (station display, operator app). Keep it short.",
           };
         }
-        return { ok: true, live: true, data: res.answer, instruction: "Present the live timings exactly as given in `data`." };
+        return {
+          ok: true,
+          live: true,
+          data: res.answer,
+          instruction:
+            "LIVE data just arrived — read `data` aloud NOW with the numbers, first. NEVER say you could not fetch data, never apologise for a delay, never mention 'trying' — the data is here. If the user asked for trains and `data` shows buses (or vice versa), say that plainly in one clause ('my feed shows the buses at that stop, no train departures') and then give the times. Answer any follow-up (which one to take) from this same data.",
+        };
       }
 
       case "notify_family": {

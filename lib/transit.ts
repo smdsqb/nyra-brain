@@ -518,7 +518,7 @@ export async function transitlandDepartures(
   }
   try {
     const stopsUrl = `https://transit.land/api/v2/rest/stops?lat=${anchor.lat.toFixed(6)}&lon=${anchor.lng.toFixed(6)}&radius=400&limit=5&apikey=${encodeURIComponent(tlKey)}`;
-    const stopsRes = await fetch(stopsUrl, { headers: { Accept: "application/json" } });
+    const stopsRes = await fetch(stopsUrl, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(4000) });
     const stopsJson = (await stopsRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
     const stops = (stopsJson.stops ?? []).filter((st) => st.onestop_id);
     if (!stopsRes.ok || stops.length === 0) {
@@ -533,7 +533,7 @@ export async function transitlandDepartures(
       return qWords.some((w) => name.includes(w)) || qWords.some((w) => w.includes(name) && name.length > 3);
     }) ?? stops[0]!;
     const depUrl = `https://transit.land/api/v2/rest/stops/${encodeURIComponent(stop.onestop_id!)}/departures?next=3600&limit=12&apikey=${encodeURIComponent(tlKey)}`;
-    const depRes = await fetch(depUrl, { headers: { Accept: "application/json" } });
+    const depRes = await fetch(depUrl, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(4000) });
     const depJson = (await depRes.json().catch(() => ({}))) as TransitlandDeparturesResponse & { error?: string };
     if (!depRes.ok) {
       notes.push(`transitland departures: HTTP ${depRes.status} ${JSON.stringify(depJson).slice(0, 120)}`);
@@ -595,7 +595,7 @@ export async function transitlandRouting(
     const url =
       `https://transit.land/api/v2/routing/otp/plan?fromPlace=${from.lat.toFixed(6)},${from.lng.toFixed(6)}` +
       `&toPlace=${to.lat.toFixed(6)},${to.lng.toFixed(6)}&maxItineraries=2&apikey=${encodeURIComponent(tlKey)}`;
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(5000) });
     const json = (await res.json().catch(() => ({}))) as TransitlandPlanResponse;
     if (!res.ok) {
       notes.push(`transitland routing: HTTP ${res.status} ${json.error ?? ""}`.trim().slice(0, 200));
@@ -875,13 +875,17 @@ export async function routesApiTransit(
           "X-Goog-FieldMask": FIELD_MASK,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(6000), // the Live model waits on us
       });
     const full = {
       origin: buildWaypoint(origin),
       destination: buildWaypoint(destination),
       travelMode: "TRANSIT",
-      departureTime: new Date().toISOString(),
       computeAlternativeRoutes: false,
+      // NO departureTime: Routes treats TRANSIT as TRAFFIC_UNAWARE and 400s
+      // every request that carries one ("Timestamp cannot be set for
+      // TRAFFIC_UNAWARE routing mode." — caught in the 14:34 log). Transit
+      // schedules come from the transit data itself.
     };
     let res = await call(full);
     // TRANSIT is pickier than DRIVE: optional fields we add can be the

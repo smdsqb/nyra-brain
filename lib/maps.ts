@@ -236,7 +236,12 @@ export async function routesApiDirections(
     destination: { address: destQuery },
     travelMode,
   };
-  if (travelMode === "DRIVE") body.departureTime = new Date().toISOString(); // live traffic
+  if (travelMode === "DRIVE") {
+    // Routes rejects departureTime under TRAFFIC_UNAWARE (its default when
+    // routingPreference is omitted) — declare TRAFFIC_AWARE explicitly.
+    body.routingPreference = "TRAFFIC_AWARE";
+    body.departureTime = new Date().toISOString(); // live traffic
+  }
   // Only paths that exist in the response schema (the transit lesson learned).
   const FIELD_MASK =
     "routes.duration,routes.distanceMeters,routes.localizedValues.distance,routes.localizedValues.duration,routes.legs.steps.navigationInstruction,routes.legs.steps.distanceMeters";
@@ -245,6 +250,7 @@ export async function routesApiDirections(
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Goog-Api-Key": mapsKey, "X-Goog-FieldMask": FIELD_MASK },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(6000), // the Live model waits on us — stay fast
     });
     const json = (await res.json().catch(() => ({}))) as RoutesDirectionsResponse;
     const route = json.routes?.[0];
@@ -280,8 +286,14 @@ export async function routesApiDirections(
 export async function getDirections(
   destination: string,
   origin: { lat: number; lng: number } | null,
+  originText?: string | null,
 ): Promise<DirectionsResult> {
   const key = process.env.MAPS_API_KEY?.trim();
+  // The user may NAME their start ("from Avila Gardens") — that beats needing
+  // device geolocation, which can be denied or slow in the browser.
+  if (!origin && originText?.trim()) {
+    origin = await geocodeText(originText.trim(), key ?? undefined);
+  }
   if (!origin) {
     return {
       ok: false,
@@ -298,16 +310,20 @@ export async function getDirections(
     const viaNew = await routesApiDirections(key, origin, destination);
     if (viaNew.ok) return viaNew;
     notes.push(viaNew.error ?? "Routes API (new) failed");
-    // 2) Legacy Directions JSON — REQUEST_DENIED on this project; kept in the
-    //    chain in case the legacy API is ever enabled again.
+  }
+  // 2) OSM keyless safety net — BEFORE the legacy Google path, which has been
+  //    REQUEST_DENIED on this project every single time; trying it first just
+  //    adds latency (the 14:34 log: three dead layers before any answer).
+  {
+    const osm = await directionsOSM(origin, destination);
+    if (osm.ok) return osm;
+    notes.push(osm.error ?? "OSM failed");
+  }
+  if (key) {
     const legacy = await directionsGoogle(origin, destination, key);
     if (legacy.ok) return legacy;
     notes.push(legacy.error ?? "legacy Directions failed");
   }
-  // 3) OSM keyless safety net.
-  const osm = await directionsOSM(origin, destination);
-  if (osm.ok) return osm;
-  notes.push(osm.error ?? "OSM failed");
   return { ok: false, source: "none", summary: "", steps: [], traffic: "unavailable", error: notes.join("; ") };
 }
 

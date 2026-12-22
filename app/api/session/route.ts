@@ -16,7 +16,7 @@ import { GoogleGenAI, MediaResolution, Modality, Type } from "@google/genai";
 import { NextResponse } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
 import { NYRA_SYSTEM_INSTRUCTION, toolDeclarations } from "@/lib/prompts";
-import { resolveLiveModels } from "@/lib/live-models";
+import { resolveLiveModels, sessionRotationCounter } from "@/lib/live-models";
 
 export const runtime = "nodejs";
 
@@ -33,7 +33,15 @@ export async function GET(request: Request): Promise<NextResponse> {
   const ladder = await resolveLiveModels(apiKey);
   const url = new URL(request.url);
   const requested = url.searchParams.get("model")?.trim();
-  const model = requested && ladder.candidates.includes(requested) ? requested : ladder.candidates[0];
+  // ROTATION (the user's ask): "keep using those all models in turn, don't
+  // just depend on one." Each new session advances a persistent counter, so
+  // sessions take turns starting at gemini-4-live, then gemini-3.8-live,
+  // then the native-audio preview, then gemini-live-1 — the rest of the
+  // ladder follows in order as fallback. An explicitly requested model
+  // (reconnect ?model=) still wins so resumed sessions stay on their model.
+  const rotateBy = sessionRotationCounter();
+  const rotated = ladder.candidates.map((_, i) => ladder.candidates[(i + rotateBy) % ladder.candidates.length]!);
+  const model = requested && ladder.candidates.includes(requested) ? requested : rotated[0];
 
   // Ephemeral auth tokens exist ONLY under v1alpha — the SDK's default v1beta
   // path returns a bare 404 {"message":""} (the exact failure this guards).

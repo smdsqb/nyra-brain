@@ -121,7 +121,10 @@ export default function HarnessPage() {
   const burstAndSend = useCallback(async (): Promise<string[]> => {
     const src = sourceRef.current;
     if (!src) return [];
-    const frames = await src.captureBurst(3, 350);
+    // 2 frames @ 220 ms: keeps the deliberate look without stalling the
+    // reply — the typed-message path runs this BEFORE the text reaches her,
+    // so every 100 ms here is user-perceived latency (the 14:33 complaint).
+    const frames = await src.captureBurst(2, 220);
     frames.forEach((f) => liveRef.current?.sendImage(f));
     logRow("tool", "frames_sent", `captured + streamed ${frames.length} frame(s) into the live session`);
     return frames;
@@ -167,6 +170,7 @@ export default function HarnessPage() {
     }, 2500);
   }, [burstAndSend, logRow]);
 
+  const pendingToolRef = useRef(false);
   const executeToolRef = useRef<((name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>) | null>(null);
   if (!executeToolRef.current) {
     executeToolRef.current = createToolExecutor({
@@ -181,6 +185,9 @@ export default function HarnessPage() {
   // ---- transcript flush at end of each model turn ----
   /** Last time the USER acted (typed or spoke) — proactive cues hold back for 15 s after. */
   const lastUserInteractionAt = useRef(0);
+  /** Last time NYRA finished a turn — cues also hold back after her speech,
+   *  so she never jumps in mid-conversation like the 14:34:46 "Hello there". */
+  const lastNyraTurnAt = useRef(0);
 
   const flushTurn = useCallback(() => {
     const live = liveRef.current;
@@ -208,6 +215,7 @@ export default function HarnessPage() {
     live.nyraBuf = "";
     setPartialUser("");
     setPartialNyra("");
+    if (nyraText) lastNyraTurnAt.current = Date.now();
     // She answered the user — now read their reaction off the camera.
     if (userSpoke && nyraText) scheduleReactionCheck();
   }, [logRow, scheduleReactionCheck]);
@@ -316,7 +324,14 @@ export default function HarnessPage() {
         onInterrupted: () => {
           speakingRef.current = false;
         },
-        onToolCall: (name, args) => executeToolRef.current?.(name, args) ?? Promise.resolve({ ok: false, error: "executor not ready" }),
+        onToolCall: async (name, args) => {
+          pendingToolRef.current = true; // megamind cues hold while a tool runs
+          try {
+            return (await executeToolRef.current?.(name, args)) ?? { ok: false, error: "executor not ready" };
+          } finally {
+            pendingToolRef.current = false;
+          }
+        },
         onLog: (source, message, detail) => logRow(source, "live", message, detail),
       });
       liveRef.current = live;
@@ -415,7 +430,11 @@ export default function HarnessPage() {
         try {
           const burstStart = Date.now();
           if (speakingRef.current) return; // a directive now would cut her off
+          if (pendingToolRef.current) return; // a fetch is in flight — do not interrupt it
           if (burstStart - lastUserInteractionAt.current < 15_000) return;
+          // Her last turn counts as conversation too: the 14:34:46 cue fired
+          // 11 s after her reply and derailed an ongoing directions task.
+          if (burstStart - lastNyraTurnAt.current < 20_000) return;
           if (burstStart - lastCueInjectedAt < 45_000) return;
           const changed = sceneChanged();
           if (!changed && Date.now() - lastBurstAt < 30_000) return; // static scene — free

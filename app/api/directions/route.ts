@@ -7,6 +7,7 @@ import { addEvent, getStore } from "@/lib/store";
 interface DirectionsBody {
   destination?: unknown;
   origin?: unknown;
+  originText?: unknown;
 }
 
 interface OriginInput {
@@ -32,8 +33,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const lat = originRaw && Number.isFinite(Number(originRaw.lat)) ? Number(originRaw.lat) : null;
   const lng = originRaw && Number.isFinite(Number(originRaw.lng)) ? Number(originRaw.lng) : null;
   const origin = lat !== null && lng !== null ? { lat, lng } : null;
+  // The user may name their start in words ("from Avila Gardens").
+  const originText = typeof body.originText === "string" && body.originText.trim() ? body.originText.trim() : null;
 
-  const result = await getDirections(destination, origin);
+  const result = await getDirections(destination, origin, originText);
   addEvent(store, "maps", "directions", `Directions to "${destination}" via ${result.source}: ${result.ok ? result.summary : result.error}`, result.ok ? "info" : "warning");
   return NextResponse.json(result);
 }

@@ -145,6 +145,20 @@ export async function discoverModels(apiKey: string, now = Date.now()): Promise<
   }
 }
 
+/**
+ * Session rotation (the user's ask: "keep using those all models in turn,
+ * don't just depend on one"). Advances once per /api/session call so each
+ * new session starts the ladder at a different model; the rest follow in
+ * order as fallback. Resets naturally on cold start — it is a rotation, not
+ * a guarantee.
+ */
+let rotationCounter = 0;
+export function sessionRotationCounter(): number {
+  const n = rotationCounter;
+  rotationCounter = (rotationCounter + 1) % 8;
+  return n;
+}
+
 export interface ResolvedLiveLadder {
   candidates: string[];
   source: "discovered" | "static-fallback";

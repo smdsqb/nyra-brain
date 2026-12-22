@@ -117,20 +117,24 @@ export function toolDeclarations(typeofType: typeof Type): Record<string, unknow
         },
         {
           name: "get_directions",
-          description: "The user asks how to get somewhere. Fetches step-by-step directions with traffic where available. Speak steps senior-calm: short, one landmark or turn at a time.",
+          description:
+            "The user asks how to get somewhere. Fetches step-by-step directions with traffic where available. If the user NAMED a start point ('from Avila Gardens'), ALWAYS pass it as origin — never fall back to asking when they already told you. WAIT for the result even if it takes a few seconds; when it arrives, GIVE the route (total time, first steps) — the response contains real data, so never claim the fetch failed. Speak steps senior-calm: short, one landmark or turn at a time.",
           parameters: {
             type: typeofType.OBJECT,
-            properties: { destination: { type: typeofType.STRING, description: "Destination place name or address" } },
+            properties: {
+              destination: { type: typeofType.STRING, description: "Destination place name or address" },
+              origin: { type: typeofType.STRING, description: "The start point the user named, e.g. 'Avila Gardens'. Omit only if they gave none and you ask afterwards." },
+            },
             required: ["destination"],
           },
         },
         {
           name: "get_transit",
           description:
-            "The user asks when their bus or train comes, or for a transit route. Returns live, real-time timing (dedicated feed or Google Maps transit). Put the journey in the query as 'from <origin> to <destination>' whenever both are known; if the user only gives a destination, your device location is used as the origin automatically. NEVER invent live timings.",
+            "The user asks when their bus or train comes, or for a transit route. Returns live, real-time timing (Transitland feed, or Google transit for journeys). WAIT for the result even if it takes a few seconds — the harness returns real data. When the response arrives, READ THE DATA ALOUD with the numbers: never say you could not fetch it when the response carries data; if they asked for trains and the data shows buses, say so in one clause and give the times. Put the journey in the query as 'from <origin> to <destination>' whenever both are known; if the user only gives a destination, your device location is used as the origin automatically. NEVER invent live timings.",
           parameters: {
             type: typeofType.OBJECT,
-            properties: { query: { type: typeofType.STRING, description: "e.g. 'bus from Indiranagar to MG Road' or 'metro to Rajiv Chowk'" } },
+            properties: { query: { type: typeofType.STRING, description: "e.g. 'bus from Indiranagar to MG Road' or 'next train from Caldecott station'" } },
             required: ["query"],
           },
         },
