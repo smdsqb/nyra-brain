@@ -10,7 +10,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
 import { VISION_MODEL_LADDER } from "@/lib/prompts";
 import { matchLabelToSchedule, parseStrengthMg } from "@/lib/label-match";
-import { identifyMedicine, verifyStrength, type RegistryHit } from "@/lib/medicines";
+import { identifyMedicine, verifyStrength, registryStats, type RegistryHit } from "@/lib/medicines";
 import type { LabelParse } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -157,7 +157,7 @@ async function parseWithModel(ai: GoogleGenAI, visionModel: string, frames: stri
       match.line = `${match.line} Note: that strength is not one this medicine officially comes in — please double-check it with the pharmacist.`;
     }
     addEvent(store, "api", "label_parsed", `Vision parse: ${parsed.drug_name} ${parsed.strength_text} (quality: ${parsed.image_quality}; matched: ${match.matched ? `${match.item?.drugGeneric} via ${match.via}` : "no"}${registry ? "; registry: yes" : "; registry: no"})`, "info", { parse: parsed as unknown as Record<string, unknown>, match, registry });
-    return NextResponse.json({ ok: true, parse: parsed, match, registry, model: visionModel });
+    return NextResponse.json({ ok: true, parse: parsed, match, registry, registryStats: registryStats(), model: visionModel });
   } catch (err) {
     throw err; // the ladder in the caller decides whether to try the next model
   }

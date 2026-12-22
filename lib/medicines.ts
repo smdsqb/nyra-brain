@@ -85,11 +85,21 @@ function loadRegistry(): { entries: RawEntry[]; byName: Map<string, number[]>; b
     });
     loaded = { entries, byName, byToken };
     return loaded;
-  } catch {
+  } catch (err) {
     // Registry missing/corrupt: degrade to live-API-only recognition.
+    // The reason is logged by the parse-label route via registryStats().
+    loadError = err instanceof Error ? err.message : String(err);
     loaded = empty;
     return loaded;
   }
+}
+
+let loadError: string | null = null;
+
+/** Diagnostics: how many entries are live, and why the bundle failed to load. */
+export function registryStats(): { entries: number; error: string | null } {
+  const reg = loadRegistry();
+  return { entries: reg.entries.length, error: loadError };
 }
 
 function strengthMg(text: string): number | null {
