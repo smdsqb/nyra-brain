@@ -8,7 +8,7 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { NextResponse, type NextRequest } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
-import { VISION_MODEL } from "@/lib/prompts";
+import { VISION_MODEL_LADDER } from "@/lib/prompts";
 import { matchLabelToSchedule, parseStrengthMg } from "@/lib/label-match";
 import { identifyMedicine, verifyStrength, type RegistryHit } from "@/lib/medicines";
 import type { LabelParse } from "@/lib/types";
@@ -89,9 +89,27 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   const ai = new GoogleGenAI({ apiKey });
+  let lastErr: unknown = null;
+  for (const visionModel of VISION_MODEL_LADDER) {
+    try {
+      return await parseWithModel(ai, visionModel, frames, store);
+    } catch (err) {
+      lastErr = err;
+      // only a missing/unsupported model moves down the ladder; other
+      // failures (bad frames, quota shape) are surfaced immediately
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/not found|not supported|unsupported/i.test(msg)) break;
+    }
+  }
+  const message = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  addEvent(store, "api", "label_parse_error", `Vision parse failed: ${message}`, "warning");
+  return NextResponse.json({ ok: false, error: `Label parse failed: ${message}` }, { status: 502 });
+}
+
+async function parseWithModel(ai: GoogleGenAI, visionModel: string, frames: string[], store: ReturnType<typeof getStore>): Promise<NextResponse> {
   try {
     const response = await ai.models.generateContent({
-      model: VISION_MODEL,
+      model: visionModel,
       contents: [
         {
           role: "user",
@@ -139,10 +157,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       match.line = `${match.line} Note: that strength is not one this medicine officially comes in — please double-check it with the pharmacist.`;
     }
     addEvent(store, "api", "label_parsed", `Vision parse: ${parsed.drug_name} ${parsed.strength_text} (quality: ${parsed.image_quality}; matched: ${match.matched ? `${match.item?.drugGeneric} via ${match.via}` : "no"}${registry ? "; registry: yes" : "; registry: no"})`, "info", { parse: parsed as unknown as Record<string, unknown>, match, registry });
-    return NextResponse.json({ ok: true, parse: parsed, match, registry, model: VISION_MODEL });
+    return NextResponse.json({ ok: true, parse: parsed, match, registry, model: visionModel });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    addEvent(store, "api", "label_parse_error", `Vision parse failed: ${message}`, "warning");
-    return NextResponse.json({ ok: false, error: `Label parse failed: ${message}` }, { status: 502 });
+    throw err; // the ladder in the caller decides whether to try the next model
   }
 }
