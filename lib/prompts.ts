@@ -88,7 +88,7 @@ export function toolDeclarations(typeofType: typeof Type): Record<string, unknow
         {
           name: "identify_medicine",
           description:
-            "The user shows ANY medicine (bottle, strip, box — any colour or language) and wants to know WHICH one it is, e.g. 'what is this tablet?', 'is this my morning one?'. Announce 'let me look at that' first. The harness photographs it, reads the label, and matches it against the schedule; follow the returned directive EXACTLY — especially never confirming a medicine when the strength does not match or the label is unreadable.",
+            "The user shows ANY medicine (bottle, strip, box — any colour or language) and wants to know WHICH one it is, e.g. 'what is this tablet?', 'is this my morning one?'. Announce 'let me look at that' first. The harness photographs it, reads the label, matches it against the schedule, and checks it against official government medicine registries (NLM RxNorm, FDA, Health Canada) — the verdict names the registry when it identifies a pack; follow the returned directive EXACTLY, especially never confirming a medicine when the strength does not match or the label is unreadable.",
           parameters: { type: typeofType.OBJECT, properties: {} },
         },
         {

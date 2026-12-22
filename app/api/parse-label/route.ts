@@ -9,10 +9,27 @@ import { GoogleGenAI, Type } from "@google/genai";
 import { NextResponse, type NextRequest } from "next/server";
 import { addEvent, getStore } from "@/lib/store";
 import { VISION_MODEL } from "@/lib/prompts";
-import { matchLabelToSchedule } from "@/lib/label-match";
+import { matchLabelToSchedule, parseStrengthMg } from "@/lib/label-match";
+import { identifyMedicine, verifyStrength, type RegistryHit } from "@/lib/medicines";
 import type { LabelParse } from "@/lib/types";
 
 export const runtime = "nodejs";
+
+/** Spoken verdict from the government registries (safe to say verbatim). */
+function registryLine(hit: RegistryHit, printedMg: number | null): string {
+  const bits = [`This is ${hit.displayName.split(/\s+\d/)[0] || hit.displayName}`];
+  if (hit.ingredients.length) bits.push(`— its ingredient is ${hit.ingredients.join(", ")}`);
+  bits.push(`(recognized in the ${hit.source.split(" · ")[0]} government registry).`);
+  if (hit.strengthOk === false) {
+    bits.push(
+      `The strength on the label${printedMg !== null ? ` (${printedMg} mg)` : ""} is not one this medicine officially comes in — please double-check it with the pharmacist before taking it.`,
+    );
+  } else if (hit.strengthOk === true && printedMg !== null) {
+    bits.push(`The ${printedMg} mg strength matches the official list.`);
+  }
+  bits.push("It is not on your medicine schedule, so I cannot confirm a dose from it.");
+  return bits.join(" ");
+}
 
 interface ParseBody {
   frames?: unknown;
@@ -97,8 +114,32 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // every caller (browser, ESP32 glasses, live harness) gets the same safe
     // verdict, including the exact sentence Nyra may speak.
     const match = matchLabelToSchedule(parsed, store.schedule);
-    addEvent(store, "api", "label_parsed", `Vision parse: ${parsed.drug_name} ${parsed.strength_text} (quality: ${parsed.image_quality}; matched: ${match.matched ? `${match.item?.drugGeneric} via ${match.via}` : "no"})`, "info", { parse: parsed as unknown as Record<string, unknown>, match });
-    return NextResponse.json({ ok: true, parse: parsed, match, model: VISION_MODEL });
+    // GOVERNMENT REGISTRY: even when the pack is not on the schedule, official
+    // databases (NLM RxNorm bundle; live RxNav/openFDA/Health Canada on miss)
+    // can identify it and verify the printed strength. Only what the VLM read
+    // is checked — nothing invented.
+    const printedMg = parseStrengthMg(parsed.strength_text ?? "");
+    let registry: RegistryHit | null = null;
+    if (parsed.drug_name && !/^(unknown|null|n\/?a|none|unclear|unreadable)$/i.test(parsed.drug_name.trim())) {
+      try {
+        const hits = await identifyMedicine(parsed.drug_name, printedMg);
+        if (hits[0]) {
+          registry = { ...hits[0], strengthOk: verifyStrength(hits[0], printedMg) };
+        }
+      } catch {
+        /* registry down — the schedule verdict above still stands */
+      }
+    }
+    if (!match.matched && registry) {
+      // Not on the schedule ≠ unrecognised: speak the official identification.
+      match.line = registryLine(registry, printedMg);
+    } else if (match.matched && registry?.strengthOk === false) {
+      // Schedule knows the drug, but the printed strength is not in the
+      // official list at all — a genuine wrong-strip warning.
+      match.line = `${match.line} Note: that strength is not one this medicine officially comes in — please double-check it with the pharmacist.`;
+    }
+    addEvent(store, "api", "label_parsed", `Vision parse: ${parsed.drug_name} ${parsed.strength_text} (quality: ${parsed.image_quality}; matched: ${match.matched ? `${match.item?.drugGeneric} via ${match.via}` : "no"}${registry ? "; registry: yes" : "; registry: no"})`, "info", { parse: parsed as unknown as Record<string, unknown>, match, registry });
+    return NextResponse.json({ ok: true, parse: parsed, match, registry, model: VISION_MODEL });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     addEvent(store, "api", "label_parse_error", `Vision parse failed: ${message}`, "warning");

@@ -354,6 +354,7 @@ export function createToolExecutor(deps: ExecutorDeps) {
             ok?: boolean;
             parse?: { drug_name?: string; strength_text?: string; multiple_bottles?: boolean };
             match?: { line?: string; matched?: boolean };
+            registry?: { displayName?: string; kind?: string; ingredients?: string[]; strengthOk?: boolean | null; source?: string } | null;
             error?: string;
           };
           ctx.log("api", "identify_medicine", body.ok ? `label read: ${body.parse?.drug_name ?? "?"} ${body.parse?.strength_text ?? ""}` : `identify failed: ${body.error ?? "?"}`, body as Record<string, unknown>);
@@ -376,9 +377,12 @@ export function createToolExecutor(deps: ExecutorDeps) {
             ok: true,
             matched: body.match.matched ?? false,
             line: body.match.line,
+            registry: body.registry ?? null,
             // The line is built server-side from what was actually read and is
-            // safe to say verbatim. Amplify the safety rules around it.
-            instruction: `Say exactly this, then stop: "${body.match.line}" If it was a match and the pack is still in view, you may add one warm sentence offering to check whether this is the dose time. NEVER name a medicine, strength or purpose that is not in the verdict.`,
+            // safe to say verbatim — schedule verdict first; when the pack is
+            // not on the schedule the line already carries the official
+            // government-registry identification instead. Amplify safety only.
+            instruction: `Say exactly this, then stop: "${body.match.line}" If it was a match and the pack is still in view, you may add one warm sentence offering to check whether this is the dose time. NEVER name a medicine, strength or purpose that is not in the verdict. If the line mentions a strength mismatch or the pharmacist, give that warning exactly as written.`,
           };
         } catch (err) {
           return {
