@@ -275,7 +275,7 @@ export async function routesApiDirections(
         // for every step (the 25-min route with twelve "Continue"s).
         const ni = st.navigationInstruction ?? {};
         const verb = ni.instructions?.trim()
-          || INSTRUCTION_WORDS[ni.maneuver ?? ""] ?? "Continue";
+          || (INSTRUCTION_WORDS[ni.maneuver ?? ""] ?? "Continue");
         const d = st.distanceMeters !== undefined ? ` (${km(st.distanceMeters)})` : "";
         return `${verb}${d}.`;
       });
