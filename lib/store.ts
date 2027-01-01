@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AlertCard, Contact, ConversationTurn, EventEntry, PairedApp, PairingChallenge, ScheduleItem, Severity } from "./types";
+import type { HouseholdRecord, HouseholdSession } from "./household";
 import { createSession, type VerificationSession } from "./verification";
 
 export interface NyraStore {
@@ -30,6 +31,10 @@ export interface NyraStore {
   pairings: PairingChallenge[];
   /** Paired companion apps — the primary notification channel (push). */
   pairedApps: PairedApp[];
+  /** THE household account for this deployment (null until registered; see lib/household.ts). */
+  household: HouseholdRecord | null;
+  /** Bearer sessions for the companion app (hashed tokens, 30-day TTL). */
+  sessions: HouseholdSession[];
 }
 
 /** Demo contacts so the SOS fan-out works out of the box. Replace via POST /api/contacts. */
@@ -53,6 +58,8 @@ export function freshStore(): NyraStore {
     conversation: [],
     pairings: [],
     pairedApps: [],
+    household: null,
+    sessions: [],
   };
 }
 
@@ -73,6 +80,8 @@ interface PersistedState {
   pairedApps: PairedApp[];
   alerts: AlertCard[];
   events: EventEntry[];
+  household: HouseholdRecord | null;
+  sessions: HouseholdSession[];
 }
 
 export function serializeStore(store: NyraStore): PersistedState {
@@ -86,6 +95,8 @@ export function serializeStore(store: NyraStore): PersistedState {
     pairedApps: store.pairedApps,
     alerts: store.alerts,
     events: store.events.slice(-400),
+    household: store.household,
+    sessions: store.sessions,
   };
 }
 
@@ -99,6 +110,8 @@ export function hydrateStore(raw: Partial<PersistedState>, base: NyraStore): Nyr
   if (Array.isArray(raw.pairedApps)) base.pairedApps = raw.pairedApps;
   if (Array.isArray(raw.alerts)) base.alerts = raw.alerts.slice(-100);
   if (Array.isArray(raw.events)) base.events = raw.events.slice(-400);
+  if (raw.household && typeof raw.household === "object" && "codeHash" in raw.household) base.household = raw.household;
+  if (Array.isArray(raw.sessions)) base.sessions = raw.sessions;
   return base;
 }
 

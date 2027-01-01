@@ -1,10 +1,16 @@
 /**
  * /api/memory — DEVICE CONTRACT endpoint. Session memory (names, preferences).
  * Kept in the in-memory store; the session-recall test drives this.
+ *
+ * DELETE ?key=<memory key> — the FORGET endpoint (trust product): the family
+ * app removes one fact for good. AUTH-PROTECTED: requires the household
+ * bearer session (the glasses never delete memory; Nyra's own tools act on
+ * the store directly).
  */
 
 import { NextResponse, type NextRequest } from "next/server";
 import { addEvent, getStore , markDirty } from "@/lib/store";
+import { forgetMemory, verifySessionToken } from "@/lib/household";
 
 export async function GET(): Promise<NextResponse> {
   const store = getStore();
@@ -28,5 +34,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   store.memory[key] = value;
   markDirty();
   addEvent(store, "api", "memory_set", `${key} = ${value}`);
+  return NextResponse.json({ ok: true, memory: store.memory });
+}
+
+export async function DELETE(req: NextRequest): Promise<NextResponse> {
+  const store = getStore();
+  const check = verifySessionToken(store, req.headers.get("authorization"));
+  if (!check.ok) {
+    return NextResponse.json({ error: check.error }, { status: check.status });
+  }
+  const key = req.nextUrl.searchParams.get("key") ?? "";
+  if (!key) {
+    return NextResponse.json({ error: "pass ?key=<memory key>" }, { status: 400 });
+  }
+  if (!forgetMemory(store, key)) {
+    return NextResponse.json({ error: "no such memory" }, { status: 404 });
+  }
+  markDirty();
+  addEvent(store, "api", "memory_forgot", `Forgotten: ${key}`);
   return NextResponse.json({ ok: true, memory: store.memory });
 }
