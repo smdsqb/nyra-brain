@@ -67,7 +67,29 @@ export function freshStore(): NyraStore {
 // The persisted slice: everything that should survive a restart. The
 // verification session is always fresh on boot (it is a short-lived state
 // machine, not a memory).
-const DATA_DIR = process.env.NYRA_DATA_DIR?.trim() || path.join(process.cwd(), "data");
+
+/**
+ * Where the state file lives: NYRA_DATA_DIR when set, else ./data — and when
+ * that cannot be created (read-only serverless FS), the OS temp dir. On
+ * Vercel this keeps the household, sessions, schedule and memory alive for
+ * the life of a warm instance instead of evaporating on every boot.
+ */
+export function resolveDataDir(
+  cwd = process.cwd(),
+  env: { NYRA_DATA_DIR?: string } = process.env as { NYRA_DATA_DIR?: string },
+): string {
+  const configured = env.NYRA_DATA_DIR?.trim();
+  if (configured) return configured;
+  const cwdData = path.join(cwd, "data");
+  try {
+    mkdirSync(cwdData, { recursive: true });
+    return cwdData;
+  } catch {
+    return path.join(tmpdir(), "nyra-data");
+  }
+}
+
+const DATA_DIR = resolveDataDir();
 const DATA_FILE = path.join(DATA_DIR, "nyra-state.json");
 
 interface PersistedState {

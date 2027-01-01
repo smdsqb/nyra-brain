@@ -184,3 +184,20 @@ describe("forgetMemory (the trust-product delete)", () => {
     assert.equal(forgetMemory(store, ""), false);
   });
 });
+
+describe("resolveDataDir (durable-store fallback)", () => {
+  it("honors NYRA_DATA_DIR, prefers ./data, falls back to the temp dir", async () => {
+    const { resolveDataDir } = await import("../lib/store");
+    assert.equal(resolveDataDir("/tmp/cwd-x", { NYRA_DATA_DIR: "/custom/dir" }), "/custom/dir");
+    assert.equal(resolveDataDir("/tmp/cwd-y", {}), path.join("/tmp/cwd-y", "data"));
+    // A cwd that cannot host ./data (file in the way) falls back to tmpdir().
+    const fileCwd = "/tmp/nyra-resolve-file";
+    mkdirSync(fileCwd, { recursive: true });
+    writeFileSync(path.join(fileCwd, "data"), "a file, not a directory");
+    assert.equal(resolveDataDir(fileCwd, {}), path.join(tmpdir(), "nyra-data"));
+  });
+});
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
