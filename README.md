@@ -160,7 +160,8 @@ Everything the glasses will call is already HTTP-shaped:
 | `/api/parse-label` | POST | `{frames: [base64JPEG ≤3]}` → strict label JSON. |
 | `/api/directions` | POST | `{destination, origin?: {lat,lng}}` → steps + traffic availability. |
 | `/api/transit` | POST | `{query, origin?: {lat,lng}}` → `{live: boolean, note?: string}` — **TransitApp v4 primary** (stop search → live departures; journey `plan` for 'from X to Y'; `apiKey` header), Google **Routes API (new)** transit as fallback, honest `live:false` with a `note` spelling out exactly what was tried otherwise. |
-| `/api/memory` | GET / POST | Session memory. |
+| `/api/memory` | GET / POST / DELETE | Session memory. **DELETE `?key=`** is the FORGET endpoint (auth-protected): removes one fact for good. |
+| `/api/auth/*` | POST / GET | **Household accounts for the companion app**: `register` (first run — mints the six-digit household code, shown once), `login` `{code, deviceName?}` → bearer token (30-day TTL, calm lockout after 10 wrong tries), `session` (Bearer → verify a stored token), `logout` (Bearer → revoke that device's session). |
 | `/api/agent` | POST | **Mega-mind free lanes**: `{text, origin?}` → router picks the agent lane (function-calling loop: directions/transit/notify/memory + Google Search grounding) or the fast lane (direct answer) → `{lane, model, reply, toolsUsed}`. |
 | `/api/stt` | POST | `{audio (base64), mimeType}` → `{text}` — server speech-to-text (browser-independent fallback for talk mode). |
 | `/api/tts` | POST | `{text}` → `{audio (WAV), voice}` via gemini-2.5-flash-preview-tts; `fallback:"browser"` if the model is unavailable on the key. |
@@ -177,6 +178,18 @@ SMS/Telnyx/Telegram are **fallbacks** for family members without the app. The pr
 4. From then on every notification (`pushNotification`) is delivered to all paired apps by push (FCM when `FIREBASE_SERVER_KEY` is set; simulated in the tool log otherwise) **and** to contacts by SMS/Telegram only if `fanout:true` was requested.
 
 Same pairing pattern as YouTube TV / Bluetooth: the human carries the secret because the glasses cannot display or type. Re-pair = new code; unpair = `action:"remove"`.
+
+## Household accounts (companion app login)
+
+The family app signs in with a **six-digit household code** — the same "the human carries the secret" shape as the pairing code:
+
+1. First device calls `POST /api/auth/register {name?}` → the deployment gets THE household (one per deployment; a second register is refused with an honest 409). The response contains the six-digit code **exactly once** — the family writes it down and shares it; only its sha-256 is stored.
+2. Every other device calls `POST /api/auth/login {code, deviceName?}` → a bearer session token (30-day TTL). Tokens are stored hashed; webcrypto-generated.
+3. Wrong attempts count up calmly: 10 wrong tries lock the door for 15 minutes.
+4. `GET /api/auth/session` (Bearer) verifies a stored token at app start; `POST /api/auth/logout` (Bearer) signs out one device, leaving the others signed in.
+5. `DELETE /api/memory?key=<key>` (Bearer) is the trust-product FORGET: removes one memory for good, logged as `memory_forgot`.
+
+The device-contract endpoints (glasses surface) intentionally stay tokenless — the glasses pair via the spoken challenge, not a household login.
 
 ## Mega-mind: one Nyra, several model lanes
 
